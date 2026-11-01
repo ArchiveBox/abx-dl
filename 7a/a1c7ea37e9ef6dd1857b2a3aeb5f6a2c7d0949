@@ -1,0 +1,29 @@
+.github/fixtures/wayback.conf
+  s_3bdde661ee87a4::t_9eb48a755d5d94 1-13
+.github/workflows/docker.yml
+  s_3bdde661ee87a4::t_cc7124196019f0 36-40,286-293,344
+.github/workflows/test.yml
+  s_3bdde661ee87a4::t_da054db8c177cc 141-145,277-284
+bin/validate_crawl.py
+  s_3bdde661ee87a4::t_49d5c9511ba8dc 159-160
+conftest.py
+  s_3bdde661ee87a4::t_15af62ef949a32 1-33
+tests/test_cli.py
+  s_3bdde661ee87a4::t_c962fe14cfbc73 458-459
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7aa1c7ea37e9ef6dd1857b2a3aeb5f6a2c7d0949",
+  "prompts": {},
+  "sessions": {
+    "s_3bdde661ee87a4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a18102-dc8b-7810-8a01-b336d01b9e58",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
