@@ -1,0 +1,16 @@
+abx_dl/models.py
+  h_923c208e183a7b 40-42
+tests/test_runtime_persona_storage.py
+  h_923c208e183a7b 29,31-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9ae4518a93404a49ac9ef389d8f8d86b1f42a127",
+  "prompts": {},
+  "humans": {
+    "h_923c208e183a7b": {
+      "author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
