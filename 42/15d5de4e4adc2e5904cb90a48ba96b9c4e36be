@@ -1,0 +1,22 @@
+tests/test_process_memory.py
+  s_10bc94d001be49::t_8067b0224a669c 21,30-35,42,58-60
+abx_dl/services/process_service.py
+  s_10bc94d001be49::t_a88c00136ddef6 141-147
+  s_10bc94d001be49::t_5acd05eaf7a047 118-140,148-155,178-179,182,184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4215d5de4e4adc2e5904cb90a48ba96b9c4e36be",
+  "prompts": {},
+  "sessions": {
+    "s_10bc94d001be49": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a11f62-2c55-7051-a677-585a21b42fb4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
