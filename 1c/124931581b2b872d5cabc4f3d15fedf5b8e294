@@ -1,0 +1,21 @@
+.github/configs/ci-tooling.json
+  s_10bc94d001be49::t_bdce50d4efbf30 100-101
+.github/workflows/test.yml
+  s_10bc94d001be49::t_bdce50d4efbf30 153-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c124931581b2b872d5cabc4f3d15fedf5b8e294",
+  "prompts": {},
+  "sessions": {
+    "s_10bc94d001be49": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a11f62-2c55-7051-a677-585a21b42fb4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": null
+    }
+  }
+}
