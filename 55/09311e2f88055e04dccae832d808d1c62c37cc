@@ -1,0 +1,28 @@
+tests/test_ci_ai_credentials.py
+  s_10bc94d001be49::t_9f3d9cd97ff0c8 1-54
+tests/test_validate_crawl.py
+  s_10bc94d001be49::t_0e3b60ba4aa3f6 88-89,92,97
+  s_10bc94d001be49::t_1b0f1b47293ff6 84-87,90-91,93-96,98-110
+.github/workflows/test.yml
+  s_10bc94d001be49::t_9809ce4bd3ad82 280-282
+bin/check_ai_credentials.py
+  s_10bc94d001be49::t_962a8a872f8122 1-63
+bin/validate_crawl.py
+  s_10bc94d001be49::t_cbf6623636071c 113-132,190-196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5509311e2f88055e04dccae832d808d1c62c37cc",
+  "prompts": {},
+  "sessions": {
+    "s_10bc94d001be49": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a11f62-2c55-7051-a677-585a21b42fb4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
