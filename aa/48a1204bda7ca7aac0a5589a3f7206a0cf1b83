@@ -1,0 +1,34 @@
+bin/validate_crawl.py
+  s_10bc94d001be49::t_d56e2adcd1d20e 164-169
+.github/workflows/test.yml
+  s_10bc94d001be49::t_d56e2adcd1d20e 276
+tests/test_cli.py
+  s_10bc94d001be49::t_d56e2adcd1d20e 48-57,63-75
+  s_10bc94d001be49::t_083b08689031c7 58-62
+.github/configs/ci-tooling.json
+  s_10bc94d001be49::t_d56e2adcd1d20e 98,100-103
+.github/fixtures/browser-preparation.env
+  s_10bc94d001be49::t_94c8ec1b02f147 1-4
+.github/workflows/docker.yml
+  s_10bc94d001be49::t_d56e2adcd1d20e 348,361,368-369,371
+abx_dl/config.py
+  s_10bc94d001be49::t_d1d964b8775fdc 166,168
+  s_10bc94d001be49::t_4a19c1cc900287 167
+  s_10bc94d001be49::t_083b08689031c7 19,161,428
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aa48a1204bda7ca7aac0a5589a3f7206a0cf1b83",
+  "prompts": {},
+  "sessions": {
+    "s_10bc94d001be49": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a11f62-2c55-7051-a677-585a21b42fb4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
