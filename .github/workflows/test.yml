@@ -71,16 +71,16 @@ jobs:
         include: ${{ fromJson(inputs.tests) }}
 
     steps:
-      - name: Set up Squid
+      - name: Set up archivebox-proxy
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: ArchiveBox/monorepo/.github/actions/setup-squid@b746b7d9493da4e480fa2e94e358f1d3b8454fa3
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@bd8f086f6af050791db1daa10689ac5dd2528ce2
         with:
-          proxy: ${{ vars[runner.environment == 'self-hosted' && 'SQUID_LAN_URL' || 'SQUID_TAILNET_URL'] }}
-          ca: ${{ vars.SQUID_CA }}
-          tailscale-client-id: ${{ vars.SQUID_TAILSCALE_CLIENT_ID }}
-          tailscale-audience: ${{ vars.SQUID_TAILSCALE_AUDIENCE }}
+          proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
+          ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+          tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
+          tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
           browser: 'true'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -178,16 +178,16 @@ jobs:
       COMPOSE_PROFILES: ""
 
     steps:
-      - name: Set up Squid
+      - name: Set up archivebox-proxy
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: ArchiveBox/monorepo/.github/actions/setup-squid@b746b7d9493da4e480fa2e94e358f1d3b8454fa3
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@bd8f086f6af050791db1daa10689ac5dd2528ce2
         with:
-          proxy: ${{ vars[runner.environment == 'self-hosted' && 'SQUID_LAN_URL' || 'SQUID_TAILNET_URL'] }}
-          ca: ${{ vars.SQUID_CA }}
-          tailscale-client-id: ${{ vars.SQUID_TAILSCALE_CLIENT_ID }}
-          tailscale-audience: ${{ vars.SQUID_TAILSCALE_AUDIENCE }}
+          proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
+          ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+          tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
+          tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
           browser: 'true'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -323,8 +323,8 @@ jobs:
       - name: Test all plugins
         run: |
           set -Eeuo pipefail
-          if [[ -n "${SQUID_CA_CERT:-}" ]]; then
-            # yt-dlp defaults to certifi and needs the runner CA bundle for Squid.
+          if [[ -n "${ARCHIVEBOX_PROXY_CA_CERT:-}" ]]; then
+            # yt-dlp defaults to certifi and needs the runner CA bundle for archivebox-proxy.
             export YTDLP_ARGS_EXTRA='["--compat-options=no-certifi"]'
           fi
           "${UV_BINARY}" run --no-cache --no-sync --no-sources abx-dl dl 'https://example.com' --dir=./test-output
@@ -435,16 +435,16 @@ jobs:
         python: ["3.12", "3.13", "3.14"]
 
     steps:
-      - name: Set up Squid
+      - name: Set up archivebox-proxy
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: ArchiveBox/monorepo/.github/actions/setup-squid@b746b7d9493da4e480fa2e94e358f1d3b8454fa3
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@bd8f086f6af050791db1daa10689ac5dd2528ce2
         with:
-          proxy: ${{ vars[runner.environment == 'self-hosted' && 'SQUID_LAN_URL' || 'SQUID_TAILNET_URL'] }}
-          ca: ${{ vars.SQUID_CA }}
-          tailscale-client-id: ${{ vars.SQUID_TAILSCALE_CLIENT_ID }}
-          tailscale-audience: ${{ vars.SQUID_TAILSCALE_AUDIENCE }}
+          proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
+          ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+          tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
+          tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
