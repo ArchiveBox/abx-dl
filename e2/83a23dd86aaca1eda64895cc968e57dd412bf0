@@ -1,0 +1,23 @@
+.github/workflows/docker.yml
+  s_1cccbdc93e7585::t_623d137d295890 67,71
+.github/workflows/docs.yml
+  s_1cccbdc93e7585::t_f6fc4797859d00 46,50
+.github/workflows/test.yml
+  s_1cccbdc93e7585::t_7b7e61258ed6b0 78,82,186,190,444,448
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e283a23dd86aaca1eda64895cc968e57dd412bf0",
+  "prompts": {},
+  "sessions": {
+    "s_1cccbdc93e7585": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c67-b0ab-77c1-addc-8c01d1cdde40",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
