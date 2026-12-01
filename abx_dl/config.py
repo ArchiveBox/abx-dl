@@ -12,19 +12,20 @@ import tempfile
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 from collections.abc import Mapping
 
-from abxbus import EventBus
 from abxpkg.config import default_abxpkg_lib_dir, load_dotenv_values
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from platformdirs import user_config_path
 
 from .catalog import PluginConfigResolver
-from .events import MachineEvent
 from .models import Plugin, PluginConfig, PluginEnv, RequiredBinary
 from abx_plugins.plugins.base import utils as plugin_utils
+
+if TYPE_CHECKING:
+    from abxbus import EventBus
 
 
 class BootstrapConfig(BaseSettings):
@@ -274,7 +275,7 @@ def get_explicit_user_env() -> dict[str, Any]:
     return {key: plugin_utils._parse_config_value(value) for key, value in _load_env_file(_config_file(settings)).items()}
 
 
-async def get_config(bus: EventBus | None = None, *, include_derived: bool = True) -> RuntimeConfig:
+async def get_config(bus: "EventBus | None" = None, *, include_derived: bool = True) -> RuntimeConfig:
     """Return the current runtime config state from one canonical derivation path.
 
     ``MachineEvent`` history is returned newest-first by ``bus.filter()``, so
@@ -285,6 +286,10 @@ async def get_config(bus: EventBus | None = None, *, include_derived: bool = Tru
     if bus is None:
         user_config = GlobalConfig()
         return RuntimeConfig(user=user_config, derived={})
+
+    # File/env configuration and subprocess commands do not need an event bus.
+    # Build event validators only when replaying an actual bus's config history.
+    from .events import MachineEvent
 
     current_user_config: dict[str, Any] = {}
     current_derived_config: dict[str, Any] = {}
@@ -311,7 +316,7 @@ async def get_config(bus: EventBus | None = None, *, include_derived: bool = Tru
 
 
 async def get_plugin_env(
-    bus: EventBus | None,
+    bus: "EventBus | None",
     *,
     plugin: Plugin,
     run_output_dir: Path,

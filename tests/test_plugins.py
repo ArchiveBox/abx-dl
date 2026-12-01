@@ -77,6 +77,22 @@ def test_discover_plugins_extends_packaged_plugins_with_runtime_plugin_dir(tmp_p
     assert discovered_hooks["runtime_only"] == [title_hook.name]
 
 
+def test_catalog_keeps_executable_hook_symlinks_and_ignores_other_entries(tmp_path: Path) -> None:
+    title_hook = PluginCatalog.discover()["title"].hooks[0]
+    plugin_dir = tmp_path / "title"
+    plugin_dir.mkdir()
+    linked_hook = plugin_dir / title_hook.path.name
+    linked_hook.symlink_to(title_hook.path)
+    nonexecutable = plugin_dir / "on_Snapshot__80_title.py"
+    shutil.copy2(title_hook.path, nonexecutable)
+    nonexecutable.chmod(0o644)
+    (plugin_dir / "on_Snapshot__81_title.py").mkdir()
+    (plugin_dir / "on_Snapshot__82_title.py").symlink_to(tmp_path / "missing")
+
+    plugin = PluginCatalog.discover(plugins_dir=tmp_path)["title"]
+    assert [(hook.name, hook.path) for hook in plugin.hooks] == [(title_hook.name, linked_hook)]
+
+
 def test_plugin_catalog_exposes_complete_metadata_and_sorted_hooks() -> None:
     catalog = PluginCatalog.discover(runtime="archivebox")
 

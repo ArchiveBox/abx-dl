@@ -3,6 +3,7 @@
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -13,6 +14,32 @@ import pytest
 
 from abx_dl.execution import iter_plugin_command
 from abx_dl.models import PluginCommand
+
+
+def test_manifest_command_does_not_import_capture_services(tmp_path):
+    rg = shutil.which("rg")
+    assert rg, "Install the real ripgrep binary before running this test"
+    source = tmp_path / "search.txt"
+    source.write_text("archivebox command import check\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; "
+            "from abx_dl.execution import iter_plugin_command; "
+            "from abx_dl.models import PluginCommand, PluginEnv; "
+            "assert PluginEnv(TIMEOUT=30).to_env()['TIMEOUT'] == '30'; "
+            "command = PluginCommand(name='search', plugin_name='ripgrep', path=Path(sys.argv[1]), args=['--no-heading', 'archivebox', sys.argv[2]]); "
+            "assert list(iter_plugin_command(command)) == ['archivebox command import check']; "
+            "assert not {'abx_dl.events', 'abx_dl.orchestrator', 'abxbus.event_bus'} & sys.modules.keys()",
+            rg,
+            str(source),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("finish, timeout", [("close", 2), ("cancel", 2), ("timeout", 2), ("close", None), ("cancel", None)])
