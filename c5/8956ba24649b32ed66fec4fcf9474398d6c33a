@@ -1,0 +1,21 @@
+abx_dl/orchestrator.py
+  s_6b1f64d0babf1d::t_966ea303fa76e3 491,538-539
+abx_dl/unkernel.py
+  s_6b1f64d0babf1d::t_966ea303fa76e3 6,10-11,13-40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c58956ba24649b32ed66fec4fcf9474398d6c33a",
+  "prompts": {},
+  "sessions": {
+    "s_6b1f64d0babf1d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22ee0-705d-7ca1-a5b1-0e482fbc12b6",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
