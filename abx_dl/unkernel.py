@@ -3,11 +3,41 @@
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 from collections.abc import Mapping
 
+from abxbus import EventBus
+
 from .catalog import PluginCatalog
-from .events import ProcessEvent
+from .events import ProcessCompletedEvent, ProcessEvent, ProcessStartedEvent, ProcessStderrEvent, ProcessStdoutEvent
+
+
+def stream_output(bus: EventBus, directory: Path, url: str) -> None:
+    """Expose the runner's existing process events as a plain live log."""
+    path = directory / "unkernel/stdout.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"abx-dl {url}\n", encoding="utf-8")
+
+    async def output(event: ProcessStdoutEvent | ProcessStderrEvent) -> None:
+        channel = "stderr" if isinstance(event, ProcessStderrEvent) else "stdout"
+        with path.open("a", encoding="utf-8") as log:
+            log.write(f"[{event.plugin_name} {channel}] {event.line.rstrip()}\n")
+
+    async def started(event: ProcessStartedEvent) -> None:
+        with path.open("a", encoding="utf-8") as log:
+            log.write(f"[STARTED] {event.plugin_name} {event.hook_name}\n")
+
+    async def completed(event: ProcessCompletedEvent) -> None:
+        with path.open("a", encoding="utf-8") as log:
+            log.write(f"[{event.status.upper()}] {event.plugin_name} {event.hook_name} exit={event.exit_code}\n")
+
+    # Observe the same events as the CLI, including host Chrome hooks. Never
+    # feed displayed stderr back through the stdout readiness protocol.
+    bus.on(ProcessStdoutEvent, output)
+    bus.on(ProcessStderrEvent, output)
+    bus.on(ProcessStartedEvent, started)
+    bus.on(ProcessCompletedEvent, completed)
 
 
 def guest_plugins(catalog: PluginCatalog, config: Mapping[str, Any] | None = None) -> set[str]:

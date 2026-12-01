@@ -488,7 +488,7 @@ async def download(
 
     """
 
-    from .unkernel import configure
+    from .unkernel import configure, stream_output
 
     catalog, hook_command = configure(catalog, config)
     ensure_default_persona_dir()
@@ -535,6 +535,8 @@ async def download(
         bus = create_bus(total_timeout=total_timeout)
     assert bus is not None
     _claim_fresh_bus(bus, "download")
+    if hook_command is not None:
+        stream_output(bus, Path(user_config.get("CRAWL_DIR") or output_dir), url)
 
     # Keep the owning snapshot as the first line of index.jsonl.
     write_jsonl(index_path, snapshot, also_print=emit_jsonl)
