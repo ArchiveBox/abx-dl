@@ -146,6 +146,10 @@ RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_INSTALL_
 RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
     echo "[+] UV Creating /venv using python ${PYTHON_VERSION} for ${TARGETPLATFORM}..." \
     && uv venv /venv --python "${PYTHON_VERSION}" \
+    # Keep the interpreter and its bytecode in the same OCI layer. Bundled pip
+    # and desktop GUI tooling do not need precompiled caches in this image.
+    && STDLIB_DIR="$(/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
+    && /venv/bin/python -m compileall --invalidation-mode checked-hash -q -x '/(site-packages|idlelib|tkinter|turtledemo)/' "$STDLIB_DIR" \
     && (which python3 && which uv && uv python find) | tee -a /VERSION.txt
 
 ########################################################################################################
@@ -304,6 +308,7 @@ RUN --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
     # Some upstream distributions include identical compiled assets at multiple
     # paths. Retain every path and byte, sharing their immutable file contents.
     && hardlink --ignore-time --respect-xattrs --include '\.(so(\.[0-9]+)*|wasm)$' "$ABXPKG_LIB_DIR" \
+    && hardlink --respect-xattrs --include '^/usr/(bin|lib/git-core)/(git|git-shell|scalar)$' /usr/bin /usr/lib/git-core \
     && rm -rf /usr/lib/*-linux-gnu/dri /usr/lib/*-linux-gnu/libLLVM*.so* /usr/lib/*-linux-gnu/libz3.so.* \
     && rm -rf /usr/share/icons /usr/share/doc /usr/share/man /usr/share/bash-completion /usr/share/zsh /usr/share/info /usr/share/lintian /usr/share/bug \
     && install -d -m 755 /usr/share/man/man1 \
@@ -324,9 +329,6 @@ RUN --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
 # bytecode can now change without rebuilding or redownloading installed tools.
 COPY --from=abx-dl-packages /venv /venv
 COPY --chown=root:root --chmod=755 bin/docker_entrypoint.sh /usr/local/bin/abx-dl-docker-entrypoint
-RUN STDLIB_DIR="$(/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
-    && /venv/bin/python -m compileall --invalidation-mode checked-hash -q "$STDLIB_DIR"
-
 # Existing callers may pass exact source versions. Validate rather than rewrite
 # installed metadata: wheels retain their real Requires-Dist and RECORD fields.
 ARG ABXBUS_VERSION
