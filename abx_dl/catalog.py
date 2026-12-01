@@ -45,35 +45,48 @@ def _plugin_runtime_enabled(config: PluginConfig, runtime: str | None = None) ->
     return current_runtime in allowed_runtimes
 
 
-def _load_plugin(plugin_dir: Path, *, runtime: str | None = None) -> Plugin | None:
-    if not plugin_dir.is_dir() or plugin_dir.name.startswith((".", "_")):
+def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plugin | None:
+    if entry.name.startswith((".", "_")) or not entry.is_dir():
         return None
 
+    plugin_dir = Path(entry.path)
     plugin = Plugin(name=plugin_dir.name, path=plugin_dir)
     config_file = plugin_dir / "config.json"
-    if config_file.exists():
-        plugin.manifest = json.loads(config_file.read_text())
+    # Opening the manifest already checks existence. Missing manifests remain
+    # supported for hook-only plugins without a separate stat for every plugin.
+    try:
+        config_text = config_file.read_text()
+    except FileNotFoundError:
+        config_text = None
+    if config_text is not None:
+        plugin.manifest = json.loads(config_text)
         plugin.config = PluginConfig.model_validate(plugin.manifest)
         if not _plugin_runtime_enabled(plugin.config, runtime=runtime):
             return None
 
-    for hook_file in plugin_dir.glob("on_*"):
-        if not hook_file.is_file() or not os.access(hook_file, os.X_OK):
-            continue
-        parsed = parse_hook_filename(hook_file.name)
-        if parsed is None:
-            continue
-        event, order, is_background = parsed
-        plugin.hooks.append(
-            Hook(
-                name=hook_file.stem,
-                event=event,
-                plugin_name=plugin.name,
-                path=hook_file,
-                order=order,
-                is_background=is_background,
-            ),
-        )
+    # Directory entries already carry ordinary file types. Keep that metadata
+    # instead of discarding it in Path.glob and stat'ing every hook again in
+    # each CLI/server process. is_file still follows symlinks, and access still
+    # checks execute permission before a hook enters the catalog.
+    with os.scandir(plugin_dir) as entries:
+        for entry in entries:
+            if not entry.name.startswith("on_") or not entry.is_file() or not os.access(entry.path, os.X_OK):
+                continue
+            parsed = parse_hook_filename(entry.name)
+            if parsed is None:
+                continue
+            event, order, is_background = parsed
+            hook_file = Path(entry.path)
+            plugin.hooks.append(
+                Hook(
+                    name=hook_file.stem,
+                    event=event,
+                    plugin_name=plugin.name,
+                    path=hook_file,
+                    order=order,
+                    is_background=is_background,
+                ),
+            )
     return plugin
 
 
@@ -96,10 +109,11 @@ class PluginCatalog(Mapping[str, Plugin]):
             for base_dir in _plugin_dirs(requested_dir):
                 if not base_dir.exists():
                     continue
-                for plugin_dir in sorted(base_dir.iterdir()):
-                    plugin = _load_plugin(plugin_dir, runtime=runtime)
-                    if plugin is not None:
-                        plugins[plugin.name] = plugin
+                with os.scandir(base_dir) as entries:
+                    for entry in sorted(entries, key=lambda entry: entry.name):
+                        plugin = _load_plugin(entry, runtime=runtime)
+                        if plugin is not None:
+                            plugins[plugin.name] = plugin
         return cls(plugins)
 
     def __getitem__(self, name: str) -> Plugin:
