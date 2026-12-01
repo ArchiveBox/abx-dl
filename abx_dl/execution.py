@@ -13,14 +13,15 @@ import time
 import subprocess
 from collections.abc import Generator, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from abxbus import EventBus
-
-from .events import ProcessCompletedEvent, ProcessEvent, slow_warning_timeout
 from .models import Hook, PluginCommand
-from .orchestrator import create_bus
-from .services.process_service import ProcessService
+
+# Manifest commands use subprocesses directly. Loading their helper must not
+# initialize the event bus and every capture service before a command runs.
+if TYPE_CHECKING:
+    from abxbus import EventBus
+    from .events import ProcessCompletedEvent
 
 
 def build_hook_args(values: Mapping[str, Any]) -> list[str]:
@@ -154,6 +155,10 @@ async def execute_hook(
     attach their own event projectors to ``bus`` without making this API aware
     of an application framework or database.
     """
+    from .events import ProcessCompletedEvent, ProcessEvent, slow_warning_timeout
+    from .orchestrator import create_bus
+    from .services.process_service import ProcessService
+
     if hook.is_background:
         raise ValueError("execute_hook() requires a finite foreground hook")
 
