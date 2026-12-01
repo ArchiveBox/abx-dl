@@ -10,6 +10,45 @@ from abx_dl.config import get_initial_env, get_required_binary_requests
 from abx_dl.models import parse_hook_filename
 
 
+def test_catalog_defers_capture_validators_until_first_use() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from pydantic import ValidationError
+from abx_dl.catalog import PluginCatalog
+from abx_dl.models import ArchiveResult, PluginEnv, Process, Snapshot, Tag
+
+catalog = PluginCatalog.discover(runtime="archivebox")
+assert catalog["chrome"].config.required_binaries
+assert catalog.hooks("Snapshot", names=["title"])
+for model, valid, invalid in (
+    (PluginEnv, {"TIMEOUT": "30"}, {"TIMEOUT": "invalid"}),
+    (Process, {"cmd": ["archivebox", "version"]}, {"cmd": 42}),
+    (Snapshot, {"url": "https://news.ycombinator.com/", "depth": "2"}, {"url": []}),
+    (Tag, {"name": "startup"}, {"name": []}),
+    (ArchiveResult, {"snapshot_id": "startup", "plugin": "title"}, {"snapshot_id": []}),
+):
+    assert not model.__pydantic_complete__, model.__name__
+    instance = model.model_validate(valid)
+    assert model.__pydantic_complete__, model.__name__
+    assert model.model_validate_json(instance.model_dump_json()) == instance
+    try:
+        model.model_validate(invalid)
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError(model.__name__)
+""",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_runtime_catalogs_include_disabled_plugins_and_separate_server_tools() -> None:
     downloader = PluginCatalog.discover(runtime="abx-dl")
     archivebox = PluginCatalog.discover(runtime="archivebox")
