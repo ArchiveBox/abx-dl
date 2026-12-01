@@ -1569,6 +1569,9 @@ def dl(
     for plugin in catalog.values():
         if plugin.name not in selected_catalog and plugin.enabled_key in plugin.config.properties:
             user_config[plugin.enabled_key] = False
+    from .unkernel import configure
+
+    selected_catalog, user_config = configure(selected_catalog, user_config)
     install_timeout = compute_install_phase_timeout(get_install_plugins(selected_catalog), user_config)
     crawl_setup_hooks = get_phase_hooks(selected_catalog, "CrawlSetup")
     snapshot_hooks = get_phase_hooks(selected_catalog, "Snapshot")

@@ -310,13 +310,11 @@ class ProcessService(BaseService):
         interactive_tty: bool,
         interrupted_hook_prompt: Callable[[str], Awaitable[Literal["abort", "retry", "skip"]]] | None = None,
         env_filter: Callable[[dict[str, str]], dict[str, str]] | None = None,
-        hook_command: Callable[[ProcessEvent], list[str]] | None = None,
     ):
         self.emit_jsonl = emit_jsonl
         self.interactive_tty = interactive_tty
         self.interrupted_hook_prompt = interrupted_hook_prompt
         self.env_filter = env_filter
-        self.hook_command = hook_command
         self._abort_signal = asyncio.Event()
         self._interrupt_task: asyncio.Task[None] | None = None
         self._active_hooks: dict[str, tuple[ProcessEvent, ProcessStartedEvent]] = {}
@@ -658,7 +656,7 @@ class ProcessService(BaseService):
         # their hooks; check first, because even an EEXIST mkdir takes the
         # parent dir lock and would wait behind its in-flight mkdir of a later
         # hook's dir.
-        cmd = self.hook_command(event) if self.hook_command else _process_command(event)
+        cmd = _process_command(event)
         proc = Process(
             cmd=cmd,
             pwd=str(plugin_output_dir),

@@ -74,6 +74,7 @@ Key abxbus concepts used:
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from collections.abc import Awaitable, Callable, Sequence
@@ -108,12 +109,9 @@ from .services import (
 )
 
 
-def get_install_plugins(catalog: PluginCatalog, config: dict[str, Any] | None = None) -> list[Plugin]:
+def get_install_plugins(catalog: PluginCatalog) -> list[Plugin]:
     """Return plugins that declare required binaries for the install phase."""
-    from .unkernel import guest_dependencies
-
-    guest = guest_dependencies(catalog, config)
-    return [plugin for plugin in catalog.values() if plugin.config.required_binaries and plugin.name not in guest]
+    return [plugin for plugin in catalog.values() if plugin.config.required_binaries]
 
 
 def get_phase_hooks(catalog: PluginCatalog, phase: str) -> list[tuple[Plugin, Hook]]:
@@ -191,7 +189,7 @@ async def install_plugins(
 
     user_config = dict(config or {})
     user_config["ABX_RUNTIME"] = runtime
-    install_timeout = compute_install_phase_timeout(get_install_plugins(catalog, user_config), user_config)
+    install_timeout = compute_install_phase_timeout(get_install_plugins(catalog), user_config)
 
     install_output_dir = output_dir
     temp_dir_ctx = nullcontext(output_dir) if output_dir is not None else TemporaryDirectory(prefix="abx-dl-install-")
@@ -208,7 +206,7 @@ async def install_plugins(
             bus,
             catalog=catalog,
             auto_install=True,
-            install_plugins=get_install_plugins(catalog, user_config),
+            install_plugins=get_install_plugins(catalog),
             output_dir=install_output_dir,
             snapshot=snapshot,
         )
@@ -488,9 +486,9 @@ async def download(
 
     """
 
-    from .unkernel import configure, stream_output
+    from .unkernel import configure
 
-    catalog, hook_command = configure(catalog, config)
+    catalog, config = configure(catalog, config)
     ensure_default_persona_dir()
     # Hook subprocesses run with cwd set to SNAP_DIR/<plugin>, while hook env
     # carries shared crawl/snapshot paths like SNAP_DIR and CRAWL_DIR. Keeping
@@ -511,13 +509,17 @@ async def download(
     runtime_config = RuntimeConfig(user=GlobalConfig(**user_config), derived=dict(derived_config or {}))
 
     # Create the snapshot record that owns this run.
+    if snapshot is None and os.environ.get("UNKERNEL_GUEST") == "1":
+        # The nested CLI appends native results to the same snapshot index.
+        context = json.loads(os.environ["EXTRA_CONTEXT"])
+        snapshot = Snapshot(id=context["snapshot_id"], url=url, depth=context.get("depth", 0))
     snapshot = snapshot if snapshot is not None else Snapshot(url=url)
     if snapshot.url != url:
         raise ValueError("snapshot.url must match the download URL")
 
     crawl_setup_hooks = get_phase_hooks(catalog, "CrawlSetup")
     snapshot_hooks = get_phase_hooks(catalog, "Snapshot")
-    install_phase_timeout = compute_install_phase_timeout(get_install_plugins(catalog, user_config), user_config)
+    install_phase_timeout = compute_install_phase_timeout(get_install_plugins(catalog), user_config)
     crawl_setup_phase_timeout = compute_phase_timeout(crawl_setup_hooks, user_config)
     snapshot_phase_timeout = compute_phase_timeout(snapshot_hooks, user_config)
     snapshot_cleanup_phase_timeout = snapshot_phase_timeout
@@ -535,11 +537,10 @@ async def download(
         bus = create_bus(total_timeout=total_timeout)
     assert bus is not None
     _claim_fresh_bus(bus, "download")
-    if hook_command is not None:
-        stream_output(bus, Path(user_config.get("CRAWL_DIR") or output_dir), url)
 
     # Keep the owning snapshot as the first line of index.jsonl.
-    write_jsonl(index_path, snapshot, also_print=emit_jsonl)
+    if os.environ.get("UNKERNEL_GUEST") != "1":
+        write_jsonl(index_path, snapshot, also_print=emit_jsonl)
 
     PluginBinaryEnvService(bus, catalog=catalog)
     BinaryService(bus, auto_install=auto_install)
@@ -547,7 +548,7 @@ async def download(
         bus,
         catalog=catalog,
         auto_install=auto_install,
-        install_plugins=get_install_plugins(catalog, user_config),
+        install_plugins=get_install_plugins(catalog),
         output_dir=output_dir,
         snapshot=snapshot,
         continue_on_binary_error=True,
@@ -557,7 +558,6 @@ async def download(
         emit_jsonl=emit_jsonl,
         interactive_tty=interactive_tty,
         interrupted_hook_prompt=interrupted_hook_prompt,
-        hook_command=hook_command,
     )
     if on_process_service_created is not None:
         # Terminal owners need the exact service instance that owns hook PIDs
