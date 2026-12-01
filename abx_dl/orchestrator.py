@@ -108,9 +108,12 @@ from .services import (
 )
 
 
-def get_install_plugins(catalog: PluginCatalog) -> list[Plugin]:
+def get_install_plugins(catalog: PluginCatalog, config: dict[str, Any] | None = None) -> list[Plugin]:
     """Return plugins that declare required binaries for the install phase."""
-    return [plugin for plugin in catalog.values() if plugin.config.required_binaries]
+    from .unkernel import guest_dependencies
+
+    guest = guest_dependencies(catalog, config)
+    return [plugin for plugin in catalog.values() if plugin.config.required_binaries and plugin.name not in guest]
 
 
 def get_phase_hooks(catalog: PluginCatalog, phase: str) -> list[tuple[Plugin, Hook]]:
@@ -188,7 +191,7 @@ async def install_plugins(
 
     user_config = dict(config or {})
     user_config["ABX_RUNTIME"] = runtime
-    install_timeout = compute_install_phase_timeout(get_install_plugins(catalog), user_config)
+    install_timeout = compute_install_phase_timeout(get_install_plugins(catalog, user_config), user_config)
 
     install_output_dir = output_dir
     temp_dir_ctx = nullcontext(output_dir) if output_dir is not None else TemporaryDirectory(prefix="abx-dl-install-")
@@ -205,7 +208,7 @@ async def install_plugins(
             bus,
             catalog=catalog,
             auto_install=True,
-            install_plugins=get_install_plugins(catalog),
+            install_plugins=get_install_plugins(catalog, user_config),
             output_dir=install_output_dir,
             snapshot=snapshot,
         )
@@ -485,6 +488,9 @@ async def download(
 
     """
 
+    from .unkernel import configure
+
+    catalog, hook_command = configure(catalog, config)
     ensure_default_persona_dir()
     # Hook subprocesses run with cwd set to SNAP_DIR/<plugin>, while hook env
     # carries shared crawl/snapshot paths like SNAP_DIR and CRAWL_DIR. Keeping
@@ -511,7 +517,7 @@ async def download(
 
     crawl_setup_hooks = get_phase_hooks(catalog, "CrawlSetup")
     snapshot_hooks = get_phase_hooks(catalog, "Snapshot")
-    install_phase_timeout = compute_install_phase_timeout(get_install_plugins(catalog), user_config)
+    install_phase_timeout = compute_install_phase_timeout(get_install_plugins(catalog, user_config), user_config)
     crawl_setup_phase_timeout = compute_phase_timeout(crawl_setup_hooks, user_config)
     snapshot_phase_timeout = compute_phase_timeout(snapshot_hooks, user_config)
     snapshot_cleanup_phase_timeout = snapshot_phase_timeout
@@ -539,7 +545,7 @@ async def download(
         bus,
         catalog=catalog,
         auto_install=auto_install,
-        install_plugins=get_install_plugins(catalog),
+        install_plugins=get_install_plugins(catalog, user_config),
         output_dir=output_dir,
         snapshot=snapshot,
         continue_on_binary_error=True,
@@ -549,6 +555,7 @@ async def download(
         emit_jsonl=emit_jsonl,
         interactive_tty=interactive_tty,
         interrupted_hook_prompt=interrupted_hook_prompt,
+        hook_command=hook_command,
     )
     if on_process_service_created is not None:
         # Terminal owners need the exact service instance that owns hook PIDs

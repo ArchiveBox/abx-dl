@@ -704,6 +704,10 @@ class SnapshotService(BaseService):
         started_processes: list[tuple[ProcessEvent, ProcessStartedEvent]] = []
         cleanup_errors: list[Exception] = []
         for process_event in background_process_events:
+            # Article extraction deliberately flushes background captures first.
+            # Its native hooks still need this snapshot VM until final cleanup.
+            if not event.finalize_snapshot and process_event.plugin_name == "unkernel":
+                continue
             started_process = await self.bus.find(
                 ProcessStartedEvent,
                 event_parent_id=process_event.event_id,
