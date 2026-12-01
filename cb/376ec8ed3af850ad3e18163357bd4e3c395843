@@ -1,0 +1,14 @@
+Dockerfile
+  h_923c208e183a7b 149-152,311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb376ec8ed3af850ad3e18163357bd4e3c395843",
+  "prompts": {},
+  "humans": {
+    "h_923c208e183a7b": {
+      "author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
