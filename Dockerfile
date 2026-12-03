@@ -128,16 +128,18 @@ RUN (echo "[i] Docker build for abx-dl starting..." \
 
 # Bootstrap packages only. Downloader/browser/media runtimes are installed by
 # their owning plugin install hooks in separate layers below.
+# Official Node 26 binaries link libatomic; copying /usr/local from the Node
+# image does not copy that system library. It must exist before plugin installs.
 RUN echo "[+] APT Installing abx-dl bootstrap dependencies for $TARGETPLATFORM..." \
     && apt-get update -qq \
     && apt-get install -qq -y \
-        ca-certificates curl dumb-init findutils util-linux procps openssl unzip xz-utils zlib1g \
+        ca-certificates curl dumb-init findutils util-linux procps openssl unzip xz-utils zlib1g libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=node-runtime /usr/local /opt/node
 
 RUN export PATH="/opt/node/bin:$PATH" \
-    && (which node && which npm) | tee -a /VERSION.txt
+    && (which node && which npm && node --version && npm --version) | tee -a /VERSION.txt
 
 RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_INSTALL_DIR=/bin sh
 
