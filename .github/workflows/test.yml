@@ -154,6 +154,15 @@ jobs:
           ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome title
 
+      # The interrupt test sends a signal to a running navigation hook and the
+      # DOM test exercises four browser clients. Install them before either
+      # starts its deadline for interacting with the live browser.
+      - name: Install browser clients for CLI tests
+        if: contains(matrix.files, 'tests/test_cli.py')
+        env:
+          ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
+        run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome browserharness playwright puppeteer stagehand dom
+
       - name: Run repo test suite
         env:
           ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
