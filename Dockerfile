@@ -38,7 +38,7 @@
 #       --build-context abx-plugins=./abx-plugins \
 #       -t archivebox/abx-dl:dev
 
-ARG NODE_VERSION=24.22.2
+ARG NODE_VERSION=26.14.0
 ARG UV_VERSION=0.13.5
 
 FROM --platform=$TARGETPLATFORM node:${NODE_VERSION}-trixie-slim AS node-runtime
