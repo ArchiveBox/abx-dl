@@ -172,7 +172,10 @@ class Plugin(BaseModel):
 class PluginEnv(BaseModel):
     """Flat assembled plugin runtime config with env serialization."""
 
-    model_config = ConfigDict(extra="allow")
+    # Catalog discovery imports this module in every host process. Compile
+    # execution validators only when their models are first used, preserving
+    # Pydantic's normal validation and serialization for actual captures.
+    model_config = ConfigDict(extra="allow", defer_build=True)
     DRY_RUN: bool = False
     TIMEOUT: int = 60
 
@@ -277,6 +280,8 @@ class PluginEnv(BaseModel):
 class Process(BaseModel):
     """A subprocess execution — one per hook invocation."""
 
+    model_config = ConfigDict(defer_build=True)
+
     id: str = Field(default_factory=uuid7)
     cmd: list[str]
     binary_id: str | None = None
@@ -306,7 +311,7 @@ class Snapshot(BaseModel):
     # Parser plugins attach import metadata such as title, tags, bookmarked_at,
     # and the producing plugin. Keep it on discovery facts so embedders can
     # persist the complete record without reparsing plugin output files.
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", defer_build=True)
 
     url: str
     id: str = Field(default_factory=uuid7)
@@ -326,7 +331,7 @@ class Snapshot(BaseModel):
 class Tag(BaseModel):
     """A tag emitted by a snapshot hook."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", defer_build=True)
 
     name: str
     snapshot_id: str = ""
@@ -340,7 +345,7 @@ class Tag(BaseModel):
 class ArchiveResult(BaseModel):
     """Result from running a single plugin hook."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", defer_build=True)
 
     snapshot_id: str
     plugin: str

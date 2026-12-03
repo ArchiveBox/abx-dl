@@ -120,18 +120,19 @@ def iter_plugin_command(
             error.stderr = errors.read()
             raise
         finally:
+            from .process_utils import _send_signal
+
             if termination_grace > 0 and proc.poll() is None:
                 try:
-                    os.killpg(proc.pid, signal.SIGTERM)
+                    _send_signal(proc.pid, signal.SIGTERM)
                     proc.wait(timeout=termination_grace)
                 except (ProcessLookupError, subprocess.TimeoutExpired):
                     pass
             # Killing only the wrapper leaves search engines alive after an HTTP
             # disconnect or timeout. The fresh session cannot include other jobs.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            # Reuse hook cleanup's signal handling: macOS can return EPERM while
+            # the orphaned group disappears after its wrapper has been reaped.
+            _send_signal(proc.pid, signal.SIGKILL)
             proc.wait()
             if proc.stdout is not None:
                 proc.stdout.close()

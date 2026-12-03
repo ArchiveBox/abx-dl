@@ -75,7 +75,7 @@ jobs:
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@2ec0ec275d4772bafd667269f344959da19fb183
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
         with:
           proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
           ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
@@ -183,7 +183,7 @@ jobs:
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@2ec0ec275d4772bafd667269f344959da19fb183
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
         with:
           proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
           ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
@@ -256,8 +256,9 @@ jobs:
           test -f "$TLSNOTARY_SERVER_DIR/Dockerfile"
           export TLSNOTARY_STATE_DIR="$RUNNER_TEMP/tlsnotary-state"
           echo "TLSNOTARY_STATE_DIR=$TLSNOTARY_STATE_DIR" >> "$GITHUB_ENV"
-          export TLSNOTARY_UID="$(id -u)"
-          export TLSNOTARY_GID="$(id -g)"
+          TLSNOTARY_UID="$(id -u)"
+          TLSNOTARY_GID="$(id -g)"
+          export TLSNOTARY_UID TLSNOTARY_GID
           mkdir -p "$TLSNOTARY_STATE_DIR"
           openssl genpkey -algorithm ED25519 -out "$TLSNOTARY_STATE_DIR/signing.pem"
           chmod 600 "$TLSNOTARY_STATE_DIR/signing.pem"
@@ -273,7 +274,7 @@ jobs:
           TLSNOTARY_VERIFIER_URL="http://${binding}"
           deadline="$(( $(date +%s) + 10 ))"
           until "$CURL_BINARY" --fail --silent --max-time 2 "$TLSNOTARY_VERIFIER_URL/key" |
-            "$JQ_BINARY" --exit-status --arg key "$TLSNOTARY_TRUSTED_KEY" '.publicKey == $key' >/dev/null; do
+            "$JQ_BINARY" --exit-status --arg key "$TLSNOTARY_TRUSTED_KEY" ".publicKey == \$key" >/dev/null; do
             if (( $(date +%s) >= deadline )); then
               "${compose[@]}" logs --no-color gateway || true
               exit 1
@@ -356,8 +357,9 @@ jobs:
         run: |
           set -Eeuo pipefail
           TLSNOTARY_SERVER_DIR="$ABX_PLUGINS_DIR/tlsnotary/server"
-          export TLSNOTARY_UID="$(id -u)"
-          export TLSNOTARY_GID="$(id -g)"
+          TLSNOTARY_UID="$(id -u)"
+          TLSNOTARY_GID="$(id -g)"
+          export TLSNOTARY_UID TLSNOTARY_GID
           compose=(docker compose --env-file /dev/null --project-name "$TLSNOTARY_COMPOSE_PROJECT" -f "$TLSNOTARY_SERVER_DIR/docker-compose.yml")
           "${compose[@]}" logs --no-color gateway || true
           "${compose[@]}" down --volumes --remove-orphans
@@ -441,7 +443,7 @@ jobs:
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@2ec0ec275d4772bafd667269f344959da19fb183
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
         with:
           proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
           ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
