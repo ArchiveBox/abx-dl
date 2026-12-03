@@ -146,6 +146,14 @@ jobs:
           ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install search_backend_ripgrep
 
+      # On a cold runner the Chromium download can consume the entire capture
+      # deadline before the memory guard has a browser process to observe.
+      - name: Install Chrome for memory guard tests
+        if: contains(matrix.files, 'tests/test_process_memory.py')
+        env:
+          ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
+        run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome title
+
       - name: Run repo test suite
         env:
           ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
