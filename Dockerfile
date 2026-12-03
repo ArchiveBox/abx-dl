@@ -390,6 +390,14 @@ RUN --network=none export ABX_DOCKER_PLUGINS="$(/venv/bin/python3 -c 'from abx_d
         && echo -e "BUILD_END_TIME=$(date +"%Y-%m-%d %H:%M:%S %s")\n\n" \
         )' | tee -a /VERSION.txt
 
+# Plugin constraints must reuse the supplied runtime. A second executable means
+# a provider installed another Node version instead of projecting /opt/node.
+RUN --network=none node_files="$(find /opt /usr /venv /home /root -type f -name node -executable -print)" \
+    && printf '%s\n' "$node_files" \
+    && test "$node_files" = /opt/node/bin/node \
+    && test "$(node --version)" = "v${NODE_VERSION}" \
+    && test "$(readlink -f "$ABXPKG_LIB_DIR/env/bin/node")" = /opt/node/bin/node
+
 WORKDIR /out
 # Do not declare /data/personas: an anonymous nested volume hides personas in
 # ArchiveBox's documented bind mount of the parent /data collection directory.
