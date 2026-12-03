@@ -60,6 +60,10 @@ jobs:
             local_tag: archivebox/abx-dl:test-arm64
 
     steps:
+      - name: Set up Node.js 26
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
       - name: Set up archivebox-proxy
         if: >-
           inputs.full_tests && github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
