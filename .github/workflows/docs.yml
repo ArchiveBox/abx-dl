@@ -20,7 +20,7 @@ env:
 
 jobs:
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       changed: ${{ steps.check.outputs.changed }}
       key: ${{ steps.check.outputs.key }}
@@ -36,7 +36,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.changed == 'true'
     name: Documentation code blocks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     steps:
       - name: Set up archivebox-proxy
@@ -117,6 +117,6 @@ jobs:
     name: 'Scheduled inputs: ${{ needs.changes.outputs.key }}'
     needs: [changes, documentation]
     if: needs.changes.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - run: echo 'Scheduled work completed successfully.'

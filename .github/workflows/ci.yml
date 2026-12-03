@@ -27,7 +27,7 @@ concurrency:
 jobs:
   prepare:
     name: Prepare the version before starting expensive jobs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       actions: read
@@ -36,7 +36,7 @@ jobs:
       platform: ${{ steps.gate.outputs.platform }}
       scheduled_key: ${{ steps.changes.outputs.key }}
       tests: ${{ steps.matrix.outputs.tests }}
-      runner: ${{ steps.runner.outputs.use-runner || '["ubuntu-24.04"]' }}
+      runner: ${{ steps.runner.outputs.use-runner || '["ubuntu-26.04"]' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -99,9 +99,9 @@ jobs:
           from pathlib import Path
 
           cells = (
-              ("ubuntu-24.04", "3.12"),
-              ("ubuntu-24.04", "3.13"),
-              ("ubuntu-24.04", "3.14"),
+              ("ubuntu-26.04", "3.12"),
+              ("ubuntu-26.04", "3.13"),
+              ("ubuntu-26.04", "3.14"),
               ("macos-15", "3.12"),
               ("macos-15", "3.13"),
               ("macos-15", "3.14"),
@@ -125,9 +125,9 @@ jobs:
                   if os_name != "macos-15":
                       continue
               else:
-                  os_name = "ubuntu-24.04"
+                  os_name = "ubuntu-26.04"
               expected_files.append(test_file)
-              eligible = os_name == "ubuntu-24.04" and "# ci-runner: hosted" not in Path(test_file).read_text().splitlines()[:5]
+              eligible = os_name == "ubuntu-26.04" and "# ci-runner: hosted" not in Path(test_file).read_text().splitlines()[:5]
               # Keep each file's Python assignment. Only batch measured short,
               # ordinary tests; plugin-specific tests remain in abx-plugins.
               if eligible and durations.get(test_file, 60) < 30:
@@ -137,7 +137,7 @@ jobs:
           for (os_name, python_version), paths in batches.items():
               matrix.append({"file": f"batch/py{python_version}", "files": paths, "os": os_name, "python": python_version, "ugnas": False})
           matrix.sort(key=lambda item: sum(durations.get(path, 60) for path in item["files"]), reverse=True)
-          eligible = [item for item in reversed(matrix) if item["os"] == "ubuntu-24.04" and not any("# ci-runner: hosted" in Path(path).read_text().splitlines()[:5] for path in item["files"])]
+          eligible = [item for item in reversed(matrix) if item["os"] == "ubuntu-26.04" and not any("# ci-runner: hosted" in Path(path).read_text().splitlines()[:5] for path in item["files"])]
           for item in eligible[:max(0, int(os.environ["UGNAS_CI_MAX_JOBS"]))]:
               item["ugnas"] = True
           for item in matrix:
@@ -146,7 +146,7 @@ jobs:
           assigned_cells = {(entry["os"], entry["python"]) for entry in matrix}
           if sorted(assigned_files) != expected_files or len(assigned_files) != len(set(assigned_files)):
               raise SystemExit("Test matrix must assign every discovered file exactly once")
-          expected_cells = {("macos-15" if platform == "macos" else "ubuntu-24.04", python) for _, python in cells}
+          expected_cells = {("macos-15" if platform == "macos" else "ubuntu-26.04", python) for _, python in cells}
           if assigned_cells != expected_cells:
               raise SystemExit("Test matrix must cover every supported OS/Python cell")
 
@@ -190,7 +190,7 @@ jobs:
     name: Publish early main image
     needs: docker
     if: github.event_name == 'push' && github.ref_name == 'main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read
@@ -240,6 +240,6 @@ jobs:
     name: 'Scheduled inputs: ${{ needs.prepare.outputs.scheduled_key }}'
     needs: [prepare, tests]
     if: needs.prepare.outputs.run_tests == 'true' && needs.prepare.outputs.platform == 'macos'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - run: echo 'Scheduled macOS coverage completed successfully.'

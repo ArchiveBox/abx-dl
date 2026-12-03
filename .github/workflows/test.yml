@@ -22,7 +22,7 @@ jobs:
   prek:
     if: inputs.platform == 'linux'
     name: Prek
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -154,7 +154,7 @@ jobs:
   test-all:
     if: inputs.platform == 'linux'
     name: All plugins
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     services:
       wayback:
         image: nginx:alpine
@@ -366,7 +366,7 @@ jobs:
 
   package-artifacts:
     name: Build release artifacts
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -432,7 +432,7 @@ jobs:
       id-token: write
     name: Test release artifacts (Python ${{ matrix.python }})
     needs: package-artifacts
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:

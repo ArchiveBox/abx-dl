@@ -35,7 +35,7 @@ def test_ci_matrix_runs_every_file_on_linux_and_preserves_mac_coverage(tmp_path,
     if platform == "linux":
         assert len(matrix) < len(expected)
     assert len(expected) == len(set(expected))
-    assert {item["os"] for item in matrix} == {"ubuntu-24.04" if platform == "linux" else "macos-15"}
+    assert {item["os"] for item in matrix} == {"ubuntu-26.04" if platform == "linux" else "macos-15"}
     assert {item["python"] for item in matrix} == {"3.12", "3.13", "3.14"}
     assert sum(item["ugnas"] for item in matrix) == (3 if platform == "linux" else 0)
     for item in matrix:
