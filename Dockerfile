@@ -38,7 +38,7 @@
 #       --build-context abx-plugins=./abx-plugins \
 #       -t archivebox/abx-dl:dev
 
-ARG NODE_VERSION=26.14.0
+ARG NODE_VERSION=26
 ARG UV_VERSION=0.13.5
 
 FROM --platform=$TARGETPLATFORM node:${NODE_VERSION}-trixie-slim AS node-runtime
@@ -395,7 +395,7 @@ RUN --network=none export ABX_DOCKER_PLUGINS="$(/venv/bin/python3 -c 'from abx_d
 RUN --network=none node_files="$(find /opt /usr /venv /home /root -type f -name node -executable -print)" \
     && printf '%s\n' "$node_files" \
     && test "$node_files" = /opt/node/bin/node \
-    && test "$(node --version)" = "v${NODE_VERSION}" \
+    && test "$(node -p 'process.versions.node.split(".")[0]')" = "${NODE_VERSION%%.*}" \
     && test "$(readlink -f "$ABXPKG_LIB_DIR/env/bin/node")" = /opt/node/bin/node
 
 WORKDIR /out
