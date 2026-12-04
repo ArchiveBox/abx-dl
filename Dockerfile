@@ -185,6 +185,11 @@ for name, module in packages.items():
     # Package descriptions do not influence dependency installation.
     (target / "README.md").write_text("")
     shutil.copy2(source / "LICENSE", target / "LICENSE")
+    # Wheel metadata generation is part of installation, so its build hook
+    # must accompany the provider sources in this temporary package tree.
+    build_hook = source / "hatch_build.py"
+    if build_hook.is_file():
+        shutil.copy2(build_hook, target / build_hook.name)
     if name != "abx-plugins":
         shutil.copytree(source / module, target / module, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         continue
@@ -319,7 +324,9 @@ RUN --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
     && env HOME=/home/archivebox XDG_CACHE_HOME=/var/tmp/abxpkg-cache setpriv --reuid="$ARCHIVEBOX_USER" --regid="$ARCHIVEBOX_USER" --init-groups abx-dl install $ABX_DOCKER_PLUGINS \
     # Execution plans from root provisioning cannot serve the runtime user.
     # Discard only those plans; keep valid runtime plans and binary provenance.
-    && setpriv --reuid="$ARCHIVEBOX_USER" --regid="$ARCHIVEBOX_USER" --init-groups \
+    # uv must use that user's writable cache, not root's installation cache.
+    && env HOME=/home/archivebox XDG_CACHE_HOME="$ABXPKG_LIB_DIR/cache" \
+        setpriv --reuid="$ARCHIVEBOX_USER" --regid="$ARCHIVEBOX_USER" --init-groups \
         /usr/bin/uv run --no-project python -c 'import os; from pathlib import Path; from abxpkg.config import load_derived_cache, save_derived_cache; path = Path(os.environ["ABXPKG_LIB_DIR"]) / "env/derived.env"; records = load_derived_cache(path); [record.update(request_exec_projections={key: projection for key, projection in record["request_exec_projections"].items() if projection["validation"]["euid"] == os.geteuid()}) for record in records.values() if "request_exec_projections" in record]; save_derived_cache(path, records)' \
     && find "$ABXPKG_LIB_DIR/cache" -mindepth 1 -maxdepth 1 -exec rm -rf {} + \
     && env -u ABXPKG_TMP_CACHE_DIR HOME=/home/archivebox XDG_CACHE_HOME="$ABXPKG_LIB_DIR/cache" setpriv --reuid="$ARCHIVEBOX_USER" --regid="$ARCHIVEBOX_USER" --init-groups abx-dl install $ABX_DOCKER_PLUGINS \
