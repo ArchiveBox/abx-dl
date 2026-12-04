@@ -1,0 +1,24 @@
+tests/test_process_control_io.py
+  s_5c560cba334295::t_90533dea303e32 59-80
+  s_5c560cba334295::t_c8d745108be2c1 8-10,12,15-56
+  s_5c560cba334295::t_51db159ac54b37 57-58
+abx_dl/services/base.py
+  s_5c560cba334295::t_9356e7ad6010f0 62,68-71
+  s_5c560cba334295::t_36d9581049d2db 51,58-61,63-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f250872367a0a645a0864d60bc87984f195d76f3",
+  "prompts": {},
+  "sessions": {
+    "s_5c560cba334295": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23fae-2d02-7443-b2b8-c23e4c18e3fb",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
