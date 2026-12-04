@@ -56,6 +56,35 @@ def test_crawl_abort_remains_terminal_after_later_pause_and_resume():
     asyncio.run(run())
 
 
+def test_crawl_pause_uses_emission_order_instead_of_creation_order():
+    async def run():
+        bus = EventBus(name="crawl_control_emission_order")
+        waiter = None
+        try:
+            pause = CrawlPauseEvent()
+            resume = CrawlResumeAndSkipEvent()
+            await bus.emit(resume).now()
+            await bus.emit(pause).now()
+            waiter = asyncio.create_task(wait_for_crawl_resume(bus))
+            done, _ = await asyncio.wait([waiter], timeout=0.02)
+            assert not done
+            await bus.emit(CrawlResumeAndRetryEvent()).now()
+            assert await asyncio.wait_for(waiter, timeout=1) is False
+
+            resume = CrawlResumeAndSkipEvent()
+            pause = CrawlPauseEvent()
+            await bus.emit(pause).now()
+            await bus.emit(resume).now()
+            assert await wait_for_crawl_resume(bus) is False
+        finally:
+            if waiter is not None:
+                waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
+            await bus.destroy()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("shutdown", ["cancel", "destroy"])
 def test_paused_scheduler_stops_on_shutdown(shutdown):
     async def run():

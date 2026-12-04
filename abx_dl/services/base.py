@@ -43,18 +43,19 @@ async def wait_for_crawl_resume(bus: EventBus) -> bool:
     shutdown cannot deadlock behind the very pause the user is trying to exit.
     """
     while True:
-        # Abort is terminal for this bus. Another physical Ctrl+C may enqueue
-        # a later Pause fact during shutdown; it must not close the gate again.
-        if await bus.find(CrawlAbortEvent, past=True, future=False) is not None:
-            return True
-        control = await bus.find(
-            "*",
-            where=lambda event: isinstance(event, (CrawlPauseEvent, CrawlAbortEvent, CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent)),
-            past=True,
-            future=False,
-        )
+        control = None
+        # Hook output can fill a 100,000-event history. Read one stable snapshot
+        # in emission order, rejecting unrelated types without full bus filters
+        # or repeated copies. Creation timestamps need not match emission order.
+        for event in reversed(list(bus.event_history.values())):
+            # Abort stays terminal even if a later Ctrl+C or resume was emitted.
+            if event.event_type == "CrawlAbortEvent":
+                return True
+            if control is None and event.event_type in ("CrawlPauseEvent", "CrawlResumeAndRetryEvent", "CrawlResumeAndSkipEvent"):
+                if isinstance(event, (CrawlPauseEvent, CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent)):
+                    control = event
         if not isinstance(control, CrawlPauseEvent):
-            return isinstance(control, CrawlAbortEvent)
+            return False
         # find() accepts exact event names or "*", not glob patterns. Once
         # paused, wait for the actual decision instead of repeatedly scanning
         # the entire hook-output history for every blocked scheduler. The
