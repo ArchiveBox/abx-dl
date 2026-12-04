@@ -5,10 +5,79 @@ import os
 from pathlib import Path
 import threading
 
+import pytest
+from abxbus import EventBus
+
 from abx_dl.catalog import PluginCatalog
-from abx_dl.events import ProcessStdoutEvent
+from abx_dl.events import CrawlAbortEvent, CrawlPauseEvent, CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent, ProcessStdoutEvent
 from abx_dl.execution import execute_hook
 from abx_dl.orchestrator import create_bus
+from abx_dl.services.base import wait_for_crawl_resume
+
+
+@pytest.mark.parametrize("decision", [CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent, CrawlAbortEvent])
+def test_crawl_pause_holds_all_schedulers_until_a_control_decision(decision):
+    async def run():
+        bus = EventBus(name=f"crawl_pause_{decision.__name__}")
+        waiters = []
+        try:
+            assert await wait_for_crawl_resume(bus) is False
+            await bus.emit(CrawlPauseEvent()).now()
+            waiters = [asyncio.create_task(wait_for_crawl_resume(bus)) for _ in range(3)]
+            # Give each real scheduler a turn to reach the pause gate. No next
+            # hook may start merely because another scheduler checked the pause.
+            done, _ = await asyncio.wait(waiters, timeout=0.02)
+            assert not done
+            await bus.emit(CrawlPauseEvent()).now()
+            assert not any(waiter.done() for waiter in waiters)
+            await bus.emit(decision()).now()
+            assert await asyncio.wait_for(asyncio.gather(*waiters), timeout=1) == [decision is CrawlAbortEvent] * 3
+            assert await wait_for_crawl_resume(bus) is (decision is CrawlAbortEvent)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
+            await asyncio.gather(*waiters, return_exceptions=True)
+            await bus.destroy()
+
+    asyncio.run(run())
+
+
+def test_crawl_abort_remains_terminal_after_later_pause_and_resume():
+    async def run():
+        bus = EventBus(name="crawl_terminal_abort")
+        try:
+            await bus.emit(CrawlAbortEvent()).now()
+            for event in (CrawlPauseEvent(), CrawlResumeAndRetryEvent(), CrawlResumeAndSkipEvent()):
+                await bus.emit(event).now()
+                assert await wait_for_crawl_resume(bus) is True
+        finally:
+            await bus.destroy()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("shutdown", ["cancel", "destroy"])
+def test_paused_scheduler_stops_on_shutdown(shutdown):
+    async def run():
+        bus = EventBus(name=f"crawl_pause_{shutdown}")
+        await bus.emit(CrawlPauseEvent()).now()
+        waiter = asyncio.create_task(wait_for_crawl_resume(bus))
+        try:
+            done, _ = await asyncio.wait([waiter], timeout=0.02)
+            assert not done
+            if shutdown == "cancel":
+                waiter.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+            else:
+                await bus.destroy()
+                assert await asyncio.wait_for(waiter, timeout=1) is True
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            await bus.destroy()
+
+    asyncio.run(run())
 
 
 def test_local_hook_output_is_not_queued_behind_archive_writes(tmp_path: Path):

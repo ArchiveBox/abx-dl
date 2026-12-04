@@ -48,14 +48,27 @@ async def wait_for_crawl_resume(bus: EventBus) -> bool:
         if await bus.find(CrawlAbortEvent, past=True, future=False) is not None:
             return True
         control = await bus.find(
-            "Crawl*Event",
+            "*",
             where=lambda event: isinstance(event, (CrawlPauseEvent, CrawlAbortEvent, CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent)),
             past=True,
             future=False,
         )
         if not isinstance(control, CrawlPauseEvent):
             return isinstance(control, CrawlAbortEvent)
-        await asyncio.sleep(0.05)
+        # find() accepts exact event names or "*", not glob patterns. Once
+        # paused, wait for the actual decision instead of repeatedly scanning
+        # the entire hook-output history for every blocked scheduler. The
+        # history checks above do not yield before this listener is installed.
+        decision = await bus.find(
+            "*",
+            where=lambda event: isinstance(event, (CrawlAbortEvent, CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent)),
+            past=False,
+            future=True,
+        )
+        if decision is None:
+            # Destroying the bus releases find() waiters without a decision;
+            # shutdown must stop scheduling rather than act like a resume.
+            return True
 
 
 async def wait_for_process_ready(
