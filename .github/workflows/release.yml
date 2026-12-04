@@ -29,10 +29,6 @@ jobs:
       ready: ${{ steps.verified.outputs.ready }}
       artifact_run_id: ${{ steps.verified.outputs.artifact_run_id }}
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
@@ -87,10 +83,6 @@ jobs:
       CI_RUN_ID: ${{ needs.candidate.outputs.artifact_run_id }}
 
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - name: Checkout the tested commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -165,10 +157,6 @@ jobs:
     env:
       CI_RUN_ID: ${{ needs.candidate.outputs.artifact_run_id }}
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - name: Checkout the tested commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -25,10 +25,6 @@ jobs:
     runs-on: ubuntu-26.04
 
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 1
@@ -75,10 +71,6 @@ jobs:
         include: ${{ fromJson(inputs.tests) }}
 
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - name: Set up archivebox-proxy
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
@@ -204,10 +196,6 @@ jobs:
       COMPOSE_PROFILES: ""
 
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - name: Set up archivebox-proxy
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
@@ -398,10 +386,6 @@ jobs:
     runs-on: ubuntu-26.04
 
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 1
@@ -472,10 +456,6 @@ jobs:
         python: ["3.12", "3.13", "3.14"]
 
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - name: Set up archivebox-proxy
         if: >-
           github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&

@@ -18,10 +18,6 @@ jobs:
         github.run_id || github.ref }}
       cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
@@ -47,9 +43,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Set up Node.js 26
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26'
       - uses: actions/deploy-pages@v4
         id: deployment
