@@ -191,7 +191,6 @@ jobs:
       # Each crawl owns its prover; unrelated public sessions must not decide
       # whether this release can produce and validate a real TLSNotary proof.
       TLSNOTARY_COMPOSE_PROJECT: tlsnotary-ci-${{ github.run_id }}-${{ github.run_attempt }}
-      TLSNOTARY_PORT: "0"
       TLSNOTARY_MIN_AVAILABLE_MEMORY_MB: "1024"
       COMPOSE_PROFILES: ""
 
@@ -268,22 +267,30 @@ jobs:
         id: tlsnotary
         run: |
           set -Eeuo pipefail
-          export TLSNOTARY_SERVER_DIR="$ABX_PLUGINS_DIR/tlsnotary/server"
-          test -f "$TLSNOTARY_SERVER_DIR/docker-compose.yml"
-          test -f "$TLSNOTARY_SERVER_DIR/Dockerfile"
-          export TLSNOTARY_STATE_DIR="$RUNNER_TEMP/tlsnotary-state"
-          echo "TLSNOTARY_STATE_DIR=$TLSNOTARY_STATE_DIR" >> "$GITHUB_ENV"
-          TLSNOTARY_UID="$(id -u)"
-          TLSNOTARY_GID="$(id -g)"
-          export TLSNOTARY_UID TLSNOTARY_GID
-          mkdir -p "$TLSNOTARY_STATE_DIR"
-          openssl genpkey -algorithm ED25519 -out "$TLSNOTARY_STATE_DIR/signing.pem"
-          chmod 600 "$TLSNOTARY_STATE_DIR/signing.pem"
-          TLSNOTARY_TRUSTED_KEY="$(openssl pkey -in "$TLSNOTARY_STATE_DIR/signing.pem" -pubout -outform DER | base64 -w 0)"
-          compose=(docker compose --env-file /dev/null --project-name "$TLSNOTARY_COMPOSE_PROJECT" -f "$TLSNOTARY_SERVER_DIR/docker-compose.yml")
+          hub="$ABX_PLUGINS_DIR/tlsnotary/hub"
+          export HUB_DATA_DIR="$RUNNER_TEMP/tlsnotary-hub"
+          export TLSNOTARY_GATEWAY_IMAGE="$TLSNOTARY_COMPOSE_PROJECT:local"
+          override="$RUNNER_TEMP/tlsnotary-compose.yml"
+          # Use the Hub shipped in the locked wheel, not the mutable public image.
+          docker build --platform linux/amd64 --tag "$TLSNOTARY_GATEWAY_IMAGE" "$hub"
+          mkdir -p "$HUB_DATA_DIR/tlsnotary"
+          key="$HUB_DATA_DIR/tlsnotary/signing.pem"
+          openssl genpkey -algorithm ED25519 -out "$key"
+          chmod 600 "$key"
+          TLSNOTARY_TRUSTED_KEY="$(openssl pkey -in "$key" -pubout -outform DER | base64 -w 0)"
+          cat > "$override" <<'YAML'
+          services:
+            gateway:
+              ports: !override ["127.0.0.1::7047"]
+          YAML
+          {
+            echo "HUB_DATA_DIR=$HUB_DATA_DIR"
+            echo "TLSNOTARY_GATEWAY_IMAGE=$TLSNOTARY_GATEWAY_IMAGE"
+          } >> "$GITHUB_ENV"
+          compose=(docker compose --env-file /dev/null --project-name "$TLSNOTARY_COMPOSE_PROJECT" -f "$hub/docker-compose.yml" -f "$override")
           echo "started=true" >> "$GITHUB_OUTPUT"
-          if ! "${compose[@]}" up --detach --build --wait verifier gateway; then
-            "${compose[@]}" logs --no-color gateway || true
+          if ! "${compose[@]}" up --detach --wait verifier gateway; then
+            "${compose[@]}" logs --no-color signing-key gateway || true
             exit 1
           fi
           binding="$("${compose[@]}" port gateway 7047)"
@@ -373,11 +380,7 @@ jobs:
         if: always() && steps.tlsnotary.outputs.started == 'true'
         run: |
           set -Eeuo pipefail
-          TLSNOTARY_SERVER_DIR="$ABX_PLUGINS_DIR/tlsnotary/server"
-          TLSNOTARY_UID="$(id -u)"
-          TLSNOTARY_GID="$(id -g)"
-          export TLSNOTARY_UID TLSNOTARY_GID
-          compose=(docker compose --env-file /dev/null --project-name "$TLSNOTARY_COMPOSE_PROJECT" -f "$TLSNOTARY_SERVER_DIR/docker-compose.yml")
+          compose=(docker compose --env-file /dev/null --project-name "$TLSNOTARY_COMPOSE_PROJECT" -f "$ABX_PLUGINS_DIR/tlsnotary/hub/docker-compose.yml" -f "$RUNNER_TEMP/tlsnotary-compose.yml")
           "${compose[@]}" logs --no-color gateway || true
           "${compose[@]}" down --volumes --remove-orphans
 
