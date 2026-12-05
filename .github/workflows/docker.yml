@@ -379,10 +379,21 @@ jobs:
             install -m 0644 "$ARCHIVEBOX_PROXY_CA_CERT" "$proxy_files/ca.crt"
             install -m 0644 "$SSL_CERT_FILE" "$proxy_files/ca-bundle.crt"
             printf 'ca_certificate = /run/archivebox-proxy/ca-bundle.crt\n' > "$proxy_files/wgetrc"
-            mkdir -m 0755 "$proxy_files/nssdb"
-            certutil -N --empty-password -d "sql:$proxy_files/nssdb"
-            certutil -A -d "sql:$proxy_files/nssdb" -n 'ugNAS archivebox-proxy CA' -t 'C,,' -i "$proxy_files/ca.crt"
-            sudo chown -R 911:911 "$proxy_files/nssdb"
+            # Ubuntu's newer NSS writes trust objects that the image's NSS cannot read.
+            # shellcheck disable=SC2016
+            "${DOCKER_BINARY}" run --rm --platform '${{ matrix.platform }}' --network host \
+              --env HTTP_PROXY --env HTTPS_PROXY --env http_proxy --env https_proxy \
+              --env NO_PROXY --env no_proxy \
+              --volume "$proxy_files:/run/archivebox-proxy" \
+              --entrypoint /bin/bash '${{ matrix.local_tag }}' -euc '
+                apt-get -o Acquire::https::CaInfo=/run/archivebox-proxy/ca-bundle.crt update -qq
+                apt-get -o Acquire::https::CaInfo=/run/archivebox-proxy/ca-bundle.crt install -y -qq --no-install-recommends libnss3-tools
+                nss_dir=/run/archivebox-proxy/nssdb
+                mkdir -m 0755 "$nss_dir"
+                certutil -N --empty-password -d "sql:$nss_dir"
+                certutil -A -d "sql:$nss_dir" -n "ugNAS archivebox-proxy CA" -t "C,," -i /run/archivebox-proxy/ca.crt
+                chown -R 911:911 "$nss_dir"
+              '
             # Use the runner network for its authenticated proxy route.
             wayback_host=127.0.0.1
             printf -v proxy_options '%q ' \
