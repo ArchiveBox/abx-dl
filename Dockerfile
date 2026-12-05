@@ -407,6 +407,10 @@ RUN --network=none node_files="$(find /opt /usr /venv /home /root -type f -name 
     && test "$(node -p 'process.versions.node.split(".")[0]')" = "${NODE_VERSION%%.*}" \
     && test "$(readlink -f "$ABXPKG_LIB_DIR/env/bin/node")" = /opt/node/bin/node
 
+# Plugin installation projects this default into the cached hook environment.
+# Export it for direct hook invocations so they can reuse that projection.
+ENV NODE_BINARY=node
+
 WORKDIR /out
 # Do not declare /data/personas: an anonymous nested volume hides personas in
 # ArchiveBox's documented bind mount of the parent /data collection directory.
