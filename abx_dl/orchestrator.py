@@ -74,6 +74,7 @@ Key abxbus concepts used:
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from collections.abc import Awaitable, Callable, Sequence
@@ -485,6 +486,9 @@ async def download(
 
     """
 
+    from .unkernel import configure
+
+    catalog, config = configure(catalog, config)
     ensure_default_persona_dir()
     # Hook subprocesses run with cwd set to SNAP_DIR/<plugin>, while hook env
     # carries shared crawl/snapshot paths like SNAP_DIR and CRAWL_DIR. Keeping
@@ -505,6 +509,10 @@ async def download(
     runtime_config = RuntimeConfig(user=GlobalConfig(**user_config), derived=dict(derived_config or {}))
 
     # Create the snapshot record that owns this run.
+    if snapshot is None and os.environ.get("UNKERNEL_GUEST") == "1":
+        # The nested CLI appends native results to the same snapshot index.
+        context = json.loads(os.environ["EXTRA_CONTEXT"])
+        snapshot = Snapshot(id=context["snapshot_id"], url=url, depth=context.get("depth", 0))
     snapshot = snapshot if snapshot is not None else Snapshot(url=url)
     if snapshot.url != url:
         raise ValueError("snapshot.url must match the download URL")
@@ -531,7 +539,8 @@ async def download(
     _claim_fresh_bus(bus, "download")
 
     # Keep the owning snapshot as the first line of index.jsonl.
-    write_jsonl(index_path, snapshot, also_print=emit_jsonl)
+    if os.environ.get("UNKERNEL_GUEST") != "1":
+        write_jsonl(index_path, snapshot, also_print=emit_jsonl)
 
     PluginBinaryEnvService(bus, catalog=catalog)
     BinaryService(bus, auto_install=auto_install)
