@@ -11,10 +11,18 @@ from typing import Any, ClassVar
 from abxbus import BaseEvent, EventBus
 from abxpkg import BinProvider
 from abxpkg.binary_service import BinaryEvent, BinaryRequestEvent
+from abxpkg.config import resolve_env_projection
 from abxpkg.exceptions import BinaryOperationError
 
 from ..catalog import PluginCatalog
-from ..config import RuntimeConfig, get_config, get_plugin_env, get_required_binary_requests, is_path_like_env_value
+from ..config import (
+    RuntimeConfig,
+    get_config,
+    get_plugin_env,
+    get_required_binary_requests,
+    is_path_like_env_value,
+    managed_binary_projection_target,
+)
 from ..events import CrawlAbortEvent, InstallEvent, MachineEvent
 from ..models import Plugin, Snapshot, uuid7
 from .base import BaseService
@@ -285,12 +293,22 @@ class PluginBinaryEnvService(BaseService):
         config: RuntimeConfig | None = None,
     ) -> None:
         current_config = config or await get_config(self.bus)
+        lib_dir = current_config.user.ABXPKG_LIB_DIR
+        alias = None
+        if lib_dir is not None:
+            candidate = lib_dir / "env" / "bin" / Path(abspath).name
+            if (target := managed_binary_projection_target(candidate, lib_dir)) and target == resolve_env_projection(abspath):
+                alias = str(candidate)
         for config_key in await self._config_keys_for_binary_event(event, config=current_config):
+            configured = getattr(current_config.user, config_key, None)
+            # Preserve an automatically selected alias when a cached event
+            # returns its launcher. Hosts can persist this value as config.
+            value = alias if alias and (not is_path_like_env_value(configured) or str(configured) == alias) else abspath
             await event.emit(
                 MachineEvent(
                     method="update",
                     key=f"config/{config_key}",
-                    value=abspath,
+                    value=value,
                     config_type="derived",
                 ),
             ).now()

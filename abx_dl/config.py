@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast
 from collections.abc import Mapping
 
-from abxpkg.config import default_abxpkg_lib_dir, load_dotenv_values
+from abxpkg.config import default_abxpkg_lib_dir, load_dotenv_values, resolve_env_projection
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from platformdirs import user_config_path
@@ -487,6 +487,13 @@ def load_plugin_schema(plugin_dir: Path) -> dict[str, Any]:
     return schema.properties
 
 
+def managed_binary_projection_target(path: Path, lib_dir: Path) -> str | None:
+    if path.parent != lib_dir / "env" / "bin":
+        return None
+    target = resolve_env_projection(path)
+    return target if target != str(path) else None
+
+
 def get_required_binary_requests(
     plugin: Plugin,
     binaries: list[RequiredBinary],
@@ -537,7 +544,14 @@ def get_required_binary_requests(
 
         record = hydrate(record, env)
         if isinstance(name_template, str):
-            record["name"] = hydrate(name_template, request_env)
+            name = hydrate(name_template, request_env)
+            if lib_dir := request_env.get("ABXPKG_LIB_DIR"):
+                path = Path(name)
+                # The host can persist a projected launcher between runs.
+                # It must not pin the next install to the version it replaced.
+                if managed_binary_projection_target(path, Path(lib_dir)):
+                    name = path.name
+            record["name"] = name
         requests.append(record)
     return requests
 

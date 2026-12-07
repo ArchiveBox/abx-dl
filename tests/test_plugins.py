@@ -365,3 +365,25 @@ def test_required_binary_requests_preserve_user_binary_overrides_and_ignore_stal
     assert "/does/not/exist/yt-dlp" not in request_names
     assert "/does/not/exist/node" not in request_names
     assert "/does/not/exist/ffmpeg" not in request_names
+
+
+def test_required_binary_requests_keep_managed_aliases_version_resolvable(tmp_path: Path) -> None:
+    plugin = PluginCatalog.discover(runtime="archivebox")["search_backend_word2vec"]
+    lib_dir = tmp_path / "lib"
+    projected = lib_dir / "env" / "bin" / "node"
+    projected.parent.mkdir(parents=True)
+    node = shutil.which("node")
+    assert node
+    external = Path(node)
+    projected.symlink_to(external)
+
+    def request_name(path: Path) -> str:
+        requests = get_required_binary_requests(
+            plugin,
+            plugin.config.required_binaries,
+            overrides={**get_initial_env(), "ABXPKG_LIB_DIR": str(lib_dir), "NODE_BINARY": str(path)},
+        )
+        return str(next(request["name"] for request in requests if request.get("min_version") == "24.0.0"))
+
+    assert request_name(projected) == "node"
+    assert request_name(external) == str(external)
