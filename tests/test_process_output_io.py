@@ -58,9 +58,24 @@ def test_native_hook_log_read_keeps_loop_live_and_drains_before_cancellation(
         bus.on(ProcessStderrEvent, record_stderr)
         env = {**os.environ, "SNAP_DIR": str(output.parent)}
         args = [f"--url={source.as_uri()}"]
-        with paths["stdout"].open("wb") as out, paths["stderr"].open("wb") as err:
-            child = await asyncio.create_subprocess_exec(str(hook.path), *args, cwd=output, env=env, stdout=out, stderr=err)
-            assert await child.wait() == 0
+        child = await asyncio.create_subprocess_exec(
+            str(hook.path),
+            *args,
+            cwd=output,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_bytes, stderr_bytes = await child.communicate()
+        assert child.returncode == 0
+        # Keep the real hook's bytes as an independent delivery check, then
+        # commit the same bytes to the file/FIFO pairs used by the real readers.
+        paths["stdout"].write_bytes(stdout_bytes)
+        paths["stderr"].write_bytes(stderr_bytes)
+        expected_stdout = stdout_bytes.decode().replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if expected_stdout[-1] == "":
+            expected_stdout.pop()
+        expected_stderr = stderr_bytes.decode().replace("\r\n", "\n").replace("\r", "\n")
         event = ProcessStartedEvent(
             plugin_name=hook.plugin_name,
             hook_name=hook.name,
@@ -140,9 +155,9 @@ def test_native_hook_log_read_keeps_loop_live_and_drains_before_cancellation(
                     emit_partial=True,
                     event_class=ProcessStderrEvent,
                 )
-                assert observed_stdout == [line.strip() for line in stdout_state.stdout_lines]
-                assert "".join(observed_stderr) == "".join(stderr_state.stdout_lines)
-                records = [json.loads(line) for line in stdout_state.stdout_lines if line.startswith("{")]
+                assert observed_stdout == [line.strip() for line in expected_stdout]
+                assert "".join(observed_stderr) == expected_stderr
+                records = [json.loads(line) for line in observed_stdout if line.startswith("{")]
                 assert any(record.get("type") == "ArchiveResult" and record.get("status") == "succeeded" for record in records)
                 assert longest_tick < 0.5, longest_tick
         await bus.wait_until_idle()

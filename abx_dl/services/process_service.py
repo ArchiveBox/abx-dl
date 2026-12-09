@@ -110,7 +110,6 @@ def _permanently_drop_child_privileges(uid: int, gid: int) -> Callable[[], None]
 
 @dataclass
 class _OutputStreamState:
-    stdout_lines: list[str] = field(default_factory=list)
     pending_line: str = ""
     stop_requested: asyncio.Event = field(default_factory=asyncio.Event)
     memory_error: str = ""
@@ -1195,7 +1194,7 @@ class ProcessService(BaseService):
                 return True
         return False
 
-    async def _finish_stream_output(self, stream_task: asyncio.Task[list[str]]) -> list[str]:
+    async def _finish_stream_output(self, stream_task: asyncio.Task[None]) -> None:
         """Finish reading hook stdout after the hook process exits."""
         cancellation = None
         while not stream_task.done():
@@ -1206,10 +1205,9 @@ class ProcessService(BaseService):
                 # file or discard output before its consumers finish. Drain
                 # before cleanup can reread or close either retained reader.
                 cancellation = error
-        result = stream_task.result()
+        stream_task.result()
         if cancellation is not None:
             raise cancellation
-        return result
 
     async def on_ProcessKillEvent(self, event: ProcessKillEvent) -> None:
         """Gracefully shut down a running hook.
@@ -1306,7 +1304,7 @@ class ProcessService(BaseService):
         state: _OutputStreamState,
         stderr_reader: TextIO,
         stderr_state: _OutputStreamState,
-    ) -> list[str]:
+    ) -> None:
         """Stream stdout records and stderr diagnostics as separate event types.
 
         Hooks write stdout directly to a regular file instead of an asyncio pipe.
@@ -1361,8 +1359,7 @@ class ProcessService(BaseService):
                 except TimeoutError:
                     pass
         except asyncio.CancelledError:
-            return state.stdout_lines
-        return state.stdout_lines
+            return
 
     async def _emit_new_output_lines(
         self,
@@ -1412,7 +1409,6 @@ class ProcessService(BaseService):
         if event_class is ProcessStderrEvent and lines:
             lines = ["".join(lines)]
         for line in lines:
-            state.stdout_lines.append(line)
             stripped = line if event_class is ProcessStderrEvent else line.strip()
             try:
                 # Background readers can outlive the handler that spawned them.
