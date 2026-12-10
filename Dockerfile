@@ -381,7 +381,7 @@ RUN --network=none export ABX_DOCKER_PLUGINS="$(/venv/bin/python3 -c 'from abx_d
         && abxpkg run --binproviders=uv opendataloader-pdf --help \
         && abxpkg run --binproviders=uv papers-dl --help \
         && "$ABXPKG_LIB_DIR/pnpm/packages/claudecode/node_modules/.bin/claude" --version \
-        && "$ABXPKG_LIB_DIR/pnpm/packages/opencode/node_modules/.bin/opencode" --version \
+        && /venv/bin/python3 -c "import os, subprocess; from pathlib import Path; from abx_plugins.plugins import opencode; from abx_plugins.plugins.base.utils import load_required_binary_from_config; binary = load_required_binary_from_config(\"opencode\", Path(opencode.__file__).with_name(\"config.json\"), install=False); path = Path(binary.loaded_abspath); assert path.resolve().is_relative_to(Path(os.environ[\"ABXPKG_LIB_DIR\"]).resolve()), path; subprocess.run([str(path), \"--version\"], check=True)" \
         && ! command -v gcc \
         && ! command -v g++ \
         && ! command -v make \
