@@ -157,7 +157,8 @@ RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-
 ########################################################################################################
 FROM abx-dl-runtime-base AS abx-dl-install-context
 
-# Installation reads manifests and shared base utilities, not capture hooks.
+# Installation uses manifests, plugin installer entrypoints and shared base
+# utilities, not capture hooks.
 # Derive this package tree in a separate stage: BuildKit compares its output
 # files, so editing an excluded hook does not invalidate the tool installation.
 # Keep all abx-dl, abxpkg and abxbus code: any installer/provider change must
@@ -201,6 +202,8 @@ for name, module in packages.items():
         destination = target / module / manifest.relative_to(source / module)
         destination.parent.mkdir(exist_ok=True)
         shutil.copy2(manifest, destination)
+        for installer in sorted(manifest.parent.glob("install_*.py")):
+            shutil.copy2(installer, destination.parent / installer.name)
 PYTHON
 
 FROM abx-dl-runtime-base AS abx-dl-builder
