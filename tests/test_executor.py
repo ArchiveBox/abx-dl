@@ -2908,9 +2908,10 @@ def test_process_event_subprocess_starts_once_when_event_is_awaited_twice(tmp_pa
     assert completed_event.status == "succeeded"
 
 
-def test_concurrent_process_events_for_same_hook_keep_distinct_artifacts(tmp_path: Path) -> None:
+def test_concurrent_process_events_for_same_hook_keep_distinct_artifacts(tmp_path: Path, httpserver: HTTPServer) -> None:
     real_hook = PluginCatalog.discover()["parse_txt_urls"].hooks[0]
 
+    httpserver.expect_request("/document").respond_with_data("No links in this local document.", content_type="text/plain")
     output_dir = tmp_path / "run" / "same_hook"
     bus = create_bus(total_timeout=10.0, name=f"process_event_same_hook_{tmp_path.name}")
     ProcessService(bus, emit_jsonl=False, interactive_tty=False)
@@ -2928,7 +2929,7 @@ def test_concurrent_process_events_for_same_hook_keep_distinct_artifacts(tmp_pat
                     plugin_name="parse_txt_urls",
                     hook_name=real_hook.name,
                     hook_path=str(real_hook.path),
-                    hook_args=["--url=https://example.com"],
+                    hook_args=[f"--url={httpserver.url_for('/document')}"],
                     is_background=False,
                     output_dir=str(output_dir),
                     env=os.environ.copy(),
