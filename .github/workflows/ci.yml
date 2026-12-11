@@ -91,7 +91,7 @@ jobs:
         id: matrix
         env:
           CI_TEST_PLATFORM: ${{ steps.gate.outputs.platform }}
-          UGNAS_CI_MAX_JOBS: ${{ vars.UGNAS_CI_MAX_JOBS || 3 }}
+          LOCAL_CI_ONLINE_RUNNERS: ${{ steps.runner.outputs.online-runners || 0 }}
         run: |
           uv run --no-cache --no-project python - <<'PY'
           import json
@@ -133,13 +133,29 @@ jobs:
               if eligible and durations.get(test_file, 60) < 30:
                   batches.setdefault((os_name, python_version), []).append(test_file)
               else:
-                  matrix.append({"file": test_file, "files": [test_file], "os": os_name, "python": python_version, "ugnas": False})
+                  matrix.append({"file": test_file, "files": [test_file], "os": os_name, "python": python_version, "local": False})
           for (os_name, python_version), paths in batches.items():
-              matrix.append({"file": f"batch/py{python_version}", "files": paths, "os": os_name, "python": python_version, "ugnas": False})
-          matrix.sort(key=lambda item: sum(durations.get(path, 60) for path in item["files"]), reverse=True)
+              matrix.append({"file": f"batch/py{python_version}", "files": paths, "os": os_name, "python": python_version, "local": False})
+          def test_seconds(item):
+              return sum(durations.get(path, 60) for path in item["files"])
+
+          matrix.sort(key=test_seconds, reverse=True)
           eligible = [item for item in reversed(matrix) if item["os"] == "ubuntu-26.04" and not any("# ci-runner: hosted" in Path(path).read_text().splitlines()[:5] for path in item["files"])]
-          for item in eligible[:max(0, int(os.environ["UGNAS_CI_MAX_JOBS"]))]:
-              item["ugnas"] = True
+          slots = min(len(eligible), int(os.environ.get("LOCAL_CI_ONLINE_RUNNERS", "0")))
+          if slots > 0:
+              hosted_deadline = max((test_seconds(item) for item in eligible if all(path in durations for path in item["files"])), default=0)
+              local_seconds = 0
+              # The runner also pays setup and teardown on every shard
+              # (up to 38 seconds on the local jobs in run 48800416937).
+              for index, item in enumerate(eligible):
+                  cost = test_seconds(item) + 38
+                  # Leave the hosted critical job alone. Beyond the first wave,
+                  # the last job can wait for prior work across all slots even
+                  # when GitHub assigns eligible jobs in a different order.
+                  if cost > hosted_deadline or (index >= slots and local_seconds > slots * (hosted_deadline - cost)):
+                      break
+                  item["local"] = True
+                  local_seconds += cost
           for item in matrix:
               item["files_arg"] = " ".join(item["files"])
           assigned_files = [path for entry in matrix for path in entry["files"]]

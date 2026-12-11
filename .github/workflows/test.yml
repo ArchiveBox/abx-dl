@@ -64,7 +64,7 @@ jobs:
       contents: read
       id-token: write
     name: ${{ matrix.file }} (${{ matrix.os }}, Python ${{ matrix.python }})
-    runs-on: ${{ matrix.ugnas && fromJSON(inputs.runner) || matrix.os }}
+    runs-on: ${{ matrix.local && fromJSON(inputs.runner) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
