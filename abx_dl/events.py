@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from abxbus import BaseEvent, EventConcurrencyMode, EventHandlerConcurrencyMode
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, PrivateAttr
 
 from .models import Snapshot
 from .output_files import OutputFile
@@ -198,6 +198,9 @@ class SnapshotEvent(BaseEvent):
     output_dir: str
     depth: int = 0
     event_timeout: float | None = 300.0
+    # The signal lives with this attempt and in-flight hook commands, even if
+    # the task that waited for the attempt has already returned.
+    _force_stop_signal: asyncio.Event = PrivateAttr(default_factory=asyncio.Event)
 
 
 class SnapshotDiscoveredEvent(BaseEvent):
@@ -278,6 +281,12 @@ class ProcessEvent(BaseEvent):
     process_type: str = ""
     worker_type: str = ""
     event_timeout: float | None = 360.0
+    _snapshot_force_stop_signal: asyncio.Event | None = PrivateAttr(default=None)
+
+    @property
+    def force_stop_requested(self) -> bool:
+        signal = self._snapshot_force_stop_signal
+        return signal is not None and signal.is_set()
 
 
 class ProcessKillEvent(BaseEvent):

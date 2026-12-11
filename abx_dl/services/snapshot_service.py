@@ -318,15 +318,29 @@ class SnapshotService(BaseService):
                 event_handler_timeout=handler_timeout,
                 event_handler_slow_timeout=handler_slow_timeout,
             )
+            process_event._snapshot_force_stop_signal = event._force_stop_signal
             if hook.is_background:
                 background_process = event.emit(process_event)
-                started_process = await self.bus.find(
-                    ProcessStartedEvent,
-                    child_of=background_process,
-                    past=True,
-                    future=started_wait_timeout,
+                started = asyncio.create_task(
+                    self.bus.find(
+                        ProcessStartedEvent,
+                        child_of=background_process,
+                        past=True,
+                        future=started_wait_timeout,
+                    ),
                 )
-                if await self.should_abort():
+                force_stopped = asyncio.create_task(event._force_stop_signal.wait())
+                try:
+                    # A stopped command can finish without starting an OS process.
+                    # Keep the waiter tied to the attempt, not the hook timeout.
+                    done, _ = await asyncio.wait((started, force_stopped), return_when=asyncio.FIRST_COMPLETED)
+                    started_process = started.result() if started in done else None
+                finally:
+                    for waiter in (started, force_stopped):
+                        if not waiter.done():
+                            waiter.cancel()
+                    await asyncio.gather(started, force_stopped, return_exceptions=True)
+                if event._force_stop_signal.is_set() or await self.should_abort():
                     return
                 if started_process is None:
                     raise RuntimeError(f"Background hook {hook.name} did not start")
@@ -708,7 +722,7 @@ class SnapshotService(BaseService):
                 ProcessStartedEvent,
                 event_parent_id=process_event.event_id,
                 past=True,
-                future=min(5.0, event.event_timeout or 5.0),
+                future=False if process_event.force_stop_requested else min(5.0, event.event_timeout or 5.0),
             )
             if started_process is None:
                 continue

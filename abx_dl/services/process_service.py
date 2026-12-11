@@ -153,6 +153,21 @@ def _available_memory() -> tuple[int, str]:
     return available, scope
 
 
+def _kill_owned_hook_tree(event: ProcessStartedEvent, process: psutil.Process, children: list[psutil.Process]) -> bool | None:
+    # Exec can change argv after spawn; use the subprocess handle and PID start time.
+    if event.subprocess.returncode is not None or not process.is_running() or not validate_pid_file(event.pid_file, []):
+        return None
+    signalled = _send_signal(event.pid, signal.SIGKILL)
+    # Chromium and some other tools start their own sessions. Retained child
+    # identities keep these signals scoped even if a process has been reaped.
+    for child in reversed(children):
+        try:
+            child.kill()
+        except psutil.Error:
+            continue
+    return signalled
+
+
 def _enforce_memory_limit(event: ProcessStartedEvent, limit: int, minimum_free: int = 0) -> str:
     """Best-effort bound for an owned hook tree, not an OS allocation limit."""
     if not event.pid or event.subprocess.returncode is not None:
@@ -184,19 +199,9 @@ def _enforce_memory_limit(event: ProcessStartedEvent, limit: int, minimum_free: 
                 reason = f"{scope} memory headroom {available} bytes below reserve {minimum_free}: {event.hook_name} used {used} RSS bytes"
         if not reason:
             return ""
-        # Recheck identity after enumeration. Kill the owned group immediately;
-        # the normal 15-second browser flush grace cannot contain memory growth.
-        if event.subprocess.returncode is not None or not process.is_running() or not validate_pid_file(event.pid_file, []):
-            return ""
-        _send_signal(event.pid, signal.SIGKILL)
-        # Some tools start their own session. psutil's retained child identities
-        # prevent PID reuse from redirecting these kills to unrelated processes.
-        for child in reversed(children):
-            try:
-                child.kill()
-            except psutil.Error:
-                continue
-        return reason
+        # The normal browser flush grace cannot contain memory growth. A
+        # leader signal can miss while this verified tree still has children.
+        return reason if _kill_owned_hook_tree(event, process, children) is not None else ""
     except (psutil.Error, OSError):
         return ""
 
@@ -567,6 +572,24 @@ class ProcessService(BaseService):
     def interrupt_in_progress(self) -> bool:
         return self._interrupt_task is not None and not self._interrupt_task.done()
 
+    def force_stop_snapshot(self, snapshot: SnapshotEvent) -> None:
+        """Stop the process groups owned by this attempt, not its crawl or siblings."""
+        snapshot._force_stop_signal.set()
+        for event, started in tuple(self._active_hooks.values()):
+            if event._snapshot_force_stop_signal is snapshot._force_stop_signal:
+                self._force_stop_hook(started)
+
+    def _force_stop_hook(self, started: ProcessStartedEvent) -> bool:
+        if started.subprocess.returncode is not None:
+            return True
+        if not validate_pid_file(started.pid_file, []):
+            return False
+        try:
+            process = psutil.Process(started.pid)
+            return _kill_owned_hook_tree(started, process, process.children(recursive=True)) is True
+        except psutil.NoSuchProcess:
+            return False
+
     def force_kill_owned_processes(self) -> None:
         """Immediately kill only this runner's children after a confirmed abort.
 
@@ -642,7 +665,7 @@ class ProcessService(BaseService):
         Both obey the same crawl-control gate. ProcessStartedEvent publishes the
         actual process identity for progress, readiness, and explicit cleanup.
         """
-        if await wait_for_crawl_resume(self.bus) or self.abort_requested:
+        if event.force_stop_requested or await wait_for_crawl_resume(self.bus) or self.abort_requested:
             return None
         if self.env_filter is not None:
             event.env = self.env_filter(event.env)
@@ -704,6 +727,10 @@ class ProcessService(BaseService):
                     # hooks may mutate their output tree while background hooks
                     # are still running, so there must never be a window where
                     # the only durable reference to these inodes is a pathname.
+                    if event.force_stop_requested:
+                        stdout_file.unlink(missing_ok=True)
+                        stderr_file.unlink(missing_ok=True)
+                        return None
                     child_identity = _hook_child_identity()
                     process = await asyncio.create_subprocess_exec(
                         *cmd,
@@ -790,6 +817,23 @@ class ProcessService(BaseService):
                 event_handler_timeout=event.timeout + 30.0,
                 event_handler_slow_timeout=10000.0,
             )
+            # Creation can yield while DELETE stops the attempt. A child that
+            # was never registered must not publish results into deleted output.
+            if event.force_stop_requested:
+                try:
+                    if not self._force_stop_hook(started_event):
+                        # This child has no published owner yet. Its live handle
+                        # can stop it without trusting a declined PID/group signal.
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                    await process.wait()
+                finally:
+                    pid_file.unlink(missing_ok=True)
+                    stdout_file.unlink(missing_ok=True)
+                    stderr_file.unlink(missing_ok=True)
+                return None
             # Publish control ownership before awaiting persistence/UI observers.
             # Otherwise Ctrl+C in that await sees no active hook despite its PID
             # file already existing and lets a real subprocess escape the pause.
@@ -1013,7 +1057,7 @@ class ProcessService(BaseService):
             # A user stopping work has not discovered an extractor/site failure.
             # Carry that intent explicitly so consumers can discard the unfinished
             # attempt, without classifying organic crashes by their signal number.
-            cancelled = interrupted or cancellation is not None or event.event_id in self._shutdown_hook_ids
+            cancelled = interrupted or cancellation is not None or event.force_stop_requested or event.event_id in self._shutdown_hook_ids
             if event.is_background and self.abort_requested:
                 cancelled = cancelled or await self._process_was_stopped_by_cleanup(event, process.pid)
 
@@ -1133,26 +1177,25 @@ class ProcessService(BaseService):
         if cancellation is not None:
             raise cancellation
         if action == "retry":
-            retry_event = self.bus.emit(
-                ProcessEvent(
-                    event_parent_id=event.event_id,
-                    plugin_name=event.plugin_name,
-                    hook_name=event.hook_name,
-                    hook_path=event.hook_path,
-                    hook_args=event.hook_args,
-                    is_background=event.is_background,
-                    output_dir=event.output_dir,
-                    env=event.env,
-                    timeout=event.timeout,
-                    url=event.url,
-                    process_type=event.process_type,
-                    worker_type=event.worker_type,
-                    event_timeout=event.event_timeout,
-                    event_handler_timeout=event.event_handler_timeout,
-                    event_handler_slow_timeout=event.event_handler_slow_timeout,
-                ),
+            retry_event = ProcessEvent(
+                event_parent_id=event.event_id,
+                plugin_name=event.plugin_name,
+                hook_name=event.hook_name,
+                hook_path=event.hook_path,
+                hook_args=event.hook_args,
+                is_background=event.is_background,
+                output_dir=event.output_dir,
+                env=event.env,
+                timeout=event.timeout,
+                url=event.url,
+                process_type=event.process_type,
+                worker_type=event.worker_type,
+                event_timeout=event.event_timeout,
+                event_handler_timeout=event.event_handler_timeout,
+                event_handler_slow_timeout=event.event_handler_slow_timeout,
             )
-            await retry_event.now()
+            retry_event._snapshot_force_stop_signal = event._snapshot_force_stop_signal
+            await self.bus.emit(retry_event).now()
             if event.is_background and not self.abort_requested:
                 restarted = await self.bus.find(ProcessStartedEvent, event_parent_id=retry_event.event_id, past=True, future=False)
                 if restarted is not None:
@@ -1161,7 +1204,7 @@ class ProcessService(BaseService):
                     # would let dependent hooks run before listeners/resources
                     # exist, recreating the original readiness race on retry.
                     async def retry_aborted() -> bool:
-                        return self.abort_requested or await wait_for_crawl_resume(self.bus)
+                        return retry_event.force_stop_requested or self.abort_requested or await wait_for_crawl_resume(self.bus)
 
                     await wait_for_process_ready(restarted, float(event.timeout), retry_aborted)
         return proc
