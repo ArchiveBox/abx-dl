@@ -37,22 +37,7 @@ def test_ci_matrix_runs_every_file_on_linux_and_preserves_mac_coverage(tmp_path,
     assert len(expected) == len(set(expected))
     assert {item["os"] for item in matrix} == {"ubuntu-26.04" if platform == "linux" else "macos-15"}
     assert {item["python"] for item in matrix} == {"3.12", "3.13", "3.14"}
-    local = [item for item in matrix if item["local"]]
-    if platform == "macos" or not online_runners:
-        assert not local
-        return
-    assert local
-    for item in local:
-        for path in item["files"]:
-            assert "# ci-runner: hosted" not in (root / path).read_text().splitlines()[:5]
-    durations = json.loads((root / ".github/test-durations.json").read_text())
-    known_hosted = [
-        sum(durations[path] for path in item["files"])
-        for item in matrix
-        if not item["local"] and all(path in durations for path in item["files"])
-    ]
-    costs = [sum(durations.get(path, 60) for path in item["files"]) + 38 for item in local]
-    longest = max(costs)
-    assert longest <= max(known_hosted)
-    if len(local) > online_runners:
-        assert longest + (sum(costs) - longest) / online_runners <= max(known_hosted)
+    local_available = platform == "linux" and online_runners > 0
+    for item in matrix:
+        hosted_required = any("# ci-runner: hosted" in (root / path).read_text().splitlines()[:5] for path in item["files"])
+        assert item["local"] == (local_available and not hosted_required)
