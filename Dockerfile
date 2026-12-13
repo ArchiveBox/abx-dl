@@ -283,12 +283,11 @@ RUN --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
     # Remove debug data and addon-local symbols before fingerprints and OCI export.
     && strip_lib=/tmp/abx-dl-strip \
     && ABXPKG_NO_CACHE=True abxpkg env --install --binproviders=env,apt --lib="$strip_lib" --overrides='{"apt":{"install_args":["binutils"]}}' strip >/dev/null \
-    # Some npm archives bundle native addons for a different CPU alongside
-    # their platform-specific optional dependencies. Those ELF files cannot
-    # load in this image's Node runtime; retain every matching native addon.
+    # pnpm packages may bundle addons for other CPUs alongside their declared
+    # platform dependencies. Keep every ELF matching this image's Node runtime.
     && node_machine="$(readelf -h /opt/node/bin/node | sed -n 's/.*Machine: *//p')" \
     && test -n "$node_machine" \
-    && find "$ABXPKG_LIB_DIR/pnpm" "$ABXPKG_LIB_DIR/npm" -type f -name '*.node' -print0 > /tmp/abx-dl-node-addons \
+    && find "$ABXPKG_LIB_DIR/pnpm" -type f -name '*.node' -print0 > /tmp/abx-dl-node-addons \
     && while IFS= read -r -d '' native_addon; do \
         magic=''; \
         if IFS= read -r -N 4 magic < "$native_addon" && [[ "$magic" == $'\x7fELF' ]]; then \
