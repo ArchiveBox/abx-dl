@@ -62,7 +62,9 @@ def isolated_config(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory):
     original_cwd = Path.cwd()
     original_env = os.environ.copy()
     provided_abxpkg_lib_dir = original_env.get("ABXPKG_LIB_DIR")
-    home_dir = tmp_path / "home"
+    # Some tests scan all of tmp_path as capture output; keep the browser
+    # trust database and other HOME state outside that tree.
+    home_dir = tmp_path_factory.mktemp("abx-home")
     _install_test_proxy_ca(home_dir)
     # Remove any env vars leaked from prior tests before setting the isolated values.
     for key in _TEST_CONFIG_KEYS:
