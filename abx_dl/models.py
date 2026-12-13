@@ -127,6 +127,9 @@ class PluginConfig(BaseModel):
     required_plugins: list[str] = Field(default_factory=list)  # e.g. ['chrome', 'pdf']
     required_plugin_fallbacks: dict[str, str] = Field(default_factory=dict)
     wait_for_background_cleanup: bool = False
+    # Per-hook output groups are optional ordering edges, not plugin dependencies.
+    hook_output_groups: dict[str, list[str]] = Field(default_factory=dict)
+    hook_wait_for_output_groups: dict[str, list[str]] = Field(default_factory=dict)
     category: str = ""
     display_order: int = 1000
     hidden: bool = False

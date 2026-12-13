@@ -3001,6 +3001,113 @@ def test_noresults_cleanup_removes_only_empty_plugin_directories(
             assert not plugin_dir.exists()
 
 
+def test_snapshot_hook_waits_only_for_started_output_producers(tmp_path: Path, httpserver: HTTPServer) -> None:
+    release_body = threading.Event()
+
+    def send_document(_request):
+        release_body.wait()
+        return Response("complete document", content_type="text/plain")
+
+    httpserver.expect_request("/document").respond_with_handler(send_document)
+    plugins = tmp_path / "plugins"
+
+    def add_hook(plugin: str, name: str, source: str, **config) -> None:
+        directory = plugins / plugin
+        directory.mkdir(parents=True, exist_ok=True)
+        config["properties"] = {f"{plugin.upper()}_ENABLED": {"type": "boolean", "default": True}}
+        (directory / "config.json").write_text(json.dumps(config))
+        path = directory / f"{name}.py"
+        path.write_text(f"#!{sys.executable}\n{source}")
+        path.chmod(0o755)
+
+    produce = "on_Snapshot__35_produce.bg"
+    consume = "on_Snapshot__71_consume"
+    late = "on_Snapshot__72_late.bg"
+    add_hook(
+        "producer",
+        produce,
+        """import sys
+from pathlib import Path
+from urllib.request import urlopen
+print("ready before the response body", flush=True)
+with urlopen(sys.argv[1].split("=", 1)[1]) as response:
+    Path("document.txt").write_bytes(response.read())
+""",
+        hook_output_groups={produce: ["documents"]},
+    )
+    add_hook(
+        "observer",
+        "on_Snapshot__20_observe.bg",
+        """import signal
+from pathlib import Path
+def stop(*_):
+    Path("stopped").touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+print("observer ready", flush=True)
+signal.pause()
+""",
+    )
+    add_hook(
+        "consumer",
+        consume,
+        """from pathlib import Path
+document = Path("../producer/document.txt").read_text()
+assert not Path("../observer/stopped").exists()
+Path("consumed.txt").write_text(document)
+""",
+        hook_wait_for_output_groups={consume: ["documents"]},
+    )
+    add_hook(
+        "late",
+        late,
+        """from pathlib import Path
+assert Path("../consumer/consumed.txt").is_file()
+Path("started-after-consumer").touch()
+""",
+        hook_output_groups={late: ["documents"]},
+    )
+
+    output = tmp_path / "run"
+    bus = create_bus(total_timeout=10.0, name=f"snapshot_output_wait_{tmp_path.name}")
+
+    async def run() -> None:
+        task = asyncio.create_task(
+            execute_download(
+                httpserver.url_for("/document"),
+                PluginCatalog.discover(plugins),
+                output,
+                auto_install=False,
+                bus=bus,
+                emit_jsonl=False,
+                interactive_tty=False,
+            ),
+        )
+        try:
+            async with asyncio.timeout(bus.event_timeout):
+                ready = await bus.find(ProcessStdoutEvent, plugin_name="producer", past=True, future=True)
+                assert ready is not None and "ready before the response body" in ready.line
+                # Release on an actual registered wait, not on an assumed
+                # scheduling delay. Stock schedules the consumer while the
+                # producer is still blocked on HTTP, so the assertion fails.
+                while not any(waiter.event_key == "ProcessCompletedEvent" for waiter in bus.find_waiters):
+                    assert await bus.find(ProcessEvent, plugin_name="consumer", past=True, future=False) is None
+                    await asyncio.sleep(0)
+                assert await bus.find(ProcessCompletedEvent, plugin_name="producer", past=True, future=False) is None
+                assert not (output / "observer/stopped").exists()
+        finally:
+            release_body.set()
+            try:
+                await task
+            finally:
+                await bus.destroy(clear=False)
+
+    asyncio.run(run())
+    assert (output / "consumer/consumed.txt").read_text() == "complete document"
+    assert (output / "late/started-after-consumer").is_file()
+    assert (output / "observer/stopped").is_file()
+
+
 def test_process_completion_waits_for_stdout_consumers(tmp_path: Path) -> None:
     real_hook = PluginCatalog.discover()["parse_txt_urls"].hooks[0]
 

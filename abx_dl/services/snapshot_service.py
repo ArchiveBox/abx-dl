@@ -152,6 +152,7 @@ class SnapshotService(BaseService):
         self.snapshot_phase_timeout = snapshot_phase_timeout
         self.snapshot_cleanup_phase_timeout = snapshot_cleanup_phase_timeout
         self.abort_requested = False
+        self._abort_signal = asyncio.Event()
         self.abort_error = ""
         self.abort_requested_callback = abort_requested
         self.snapshot_max_size = max(0, parse_filesize_to_bytes(config.user.model_dump(mode="json").get("SNAPSHOT_MAX_SIZE") or 0))
@@ -192,6 +193,7 @@ class SnapshotService(BaseService):
             callback_result = await callback_result
         if bool(callback_result):
             self.abort_requested = True
+            self._abort_signal.set()
             return True
         return False
 
@@ -254,6 +256,65 @@ class SnapshotService(BaseService):
             # listing reports any real error.
             await asyncio.gather(*listings, return_exceptions=True)
 
+    async def _wait_for_hook_outputs(self, event: SnapshotEvent, groups: list[str]) -> None:
+        # The manifest opts a specific hook in; readiness never promises files
+        # are final. Only earlier, successfully spawned producers in this
+        # snapshot can block their consumer, not unselected or disabled hooks.
+        producer_keys = {
+            (plugin.name, hook.name)
+            for plugin, hook in self.hooks
+            if hook.is_background and not set(groups).isdisjoint(plugin.config.hook_output_groups.get(hook.name, ()))
+        }
+        if not producer_keys:
+            return
+
+        async def wait_for_producers() -> None:
+            settled: set[str] = set()
+            while True:
+                started = await self.bus.filter(
+                    ProcessStartedEvent,
+                    child_of=event,
+                    past=True,
+                    future=False,
+                    where=lambda candidate: (
+                        (candidate.plugin_name, candidate.hook_name) in producer_keys and candidate.event_id not in settled
+                    ),
+                )
+                if not started:
+                    return
+                for producer in started:
+                    completed = await self.bus.find(
+                        ProcessCompletedEvent,
+                        event_parent_id=producer.event_id,
+                        past=True,
+                        future=True,
+                    )
+                    if completed is None:
+                        return
+                    # ProcessService emits this only after exit, file scan, and
+                    # output drain. Don't make an extractor failure fatal to a
+                    # consumer that can read other outputs or fetch independently.
+                    await _wait_for_process_completed(completed, None)
+                    if producer.interruption_done is not None:
+                        await producer.interruption_done.wait()
+                    settled.add(producer.event_id)
+                # An existing interrupt choice may have started a replacement
+                # in the same attempt. Observe its real start before continuing.
+
+        producer_wait = asyncio.create_task(wait_for_producers())
+        abort_wait = asyncio.create_task(self._abort_signal.wait())
+        force_stop_wait = asyncio.create_task(event._force_stop_signal.wait())
+        waiters = (producer_wait, abort_wait, force_stop_wait)
+        try:
+            done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            if producer_wait in done:
+                producer_wait.result()
+        finally:
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.cancel()
+            await asyncio.gather(*waiters, return_exceptions=True)
+
     def on_SnapshotEvent__for_hook(self, plugin: Plugin, hook: Hook):
         """Create the concrete SnapshotEvent handler for one snapshot hook."""
 
@@ -276,7 +337,9 @@ class SnapshotService(BaseService):
                     event_timeout=self.snapshot_cleanup_phase_timeout,
                 )
                 await _run_event_now(event.emit(cleanup_event), self.snapshot_cleanup_phase_timeout)
-            if await self.should_abort():
+            if groups := plugin.config.hook_wait_for_output_groups.get(hook.name):
+                await self._wait_for_hook_outputs(event, groups)
+            if event._force_stop_signal.is_set() or await self.should_abort():
                 return
             runtime_env = plugin_config.to_env()
             env = await build_plugin_process_env(
@@ -433,6 +496,7 @@ class SnapshotService(BaseService):
         # admitting this snapshot's hooks, not its siblings or the owning crawl.
         # Cleanup and completion already carry abort_error to the normal notes.
         self.abort_requested = True
+        self._abort_signal.set()
         self.abort_error = f"Required snapshot resource {event.plugin_name}:{event.hook_name} failed (exit {event.exit_code})"
 
     async def on_ProcessStdoutEvent(self, event: ProcessStdoutEvent) -> None:
@@ -831,5 +895,6 @@ class SnapshotService(BaseService):
     async def on_CrawlAbortEvent(self, event: CrawlAbortEvent) -> None:
         """Stop snapshot work, retaining handled failure versus owner loss."""
         self.abort_requested = True
+        self._abort_signal.set()
         self.abort_error = self.abort_error or event.error
         self._execution_interrupted = self._execution_interrupted or (not event.user_initiated and not event.error)
