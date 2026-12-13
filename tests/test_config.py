@@ -68,12 +68,25 @@ def test_isolated_config_shares_managed_binaries_but_isolates_mutable_state(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     session_lib_dir = Path(os.environ["_ABX_DL_TEST_ABXPKG_LIB_DIR"])
+    home = Path(os.environ["HOME"])
+    config_dir = Path(os.environ["CONFIG_DIR"])
 
     assert Path(os.environ["ABXPKG_LIB_DIR"]) == session_lib_dir
-    assert Path(os.environ["CONFIG_DIR"]).is_relative_to(tmp_path)
-    assert Path(os.environ["DATA_DIR"]).is_relative_to(tmp_path)
-    assert Path(os.environ["PERSONAS_DIR"]).is_relative_to(tmp_path)
-    assert Path(os.environ["TMP_DIR"]).is_relative_to(tmp_path)
+    assert not session_lib_dir.is_relative_to(home)
+    assert not session_lib_dir.is_relative_to(tmp_path)
+    assert home.parent == tmp_path.parent == tmp_path_factory.getbasetemp()
+    assert home != tmp_path
+    assert Path(os.environ["XDG_CONFIG_HOME"]) == home / ".config"
+    assert config_dir == user_config_path("abx")
+    assert config_dir.is_relative_to(home)
+    assert Path(os.environ["PERSONAS_DIR"]) == config_dir / "personas"
+    assert Path(os.environ["DATA_DIR"]) == tmp_path / "data"
+    assert Path(os.environ["TMP_DIR"]) == tmp_path / "tmp"
+
+    # The two runs must each get a fresh HOME, even on the same pytest worker.
+    marker = home / "fixture-state"
+    assert not marker.exists()
+    marker.touch()
 
 
 def test_plugin_env_sets_run_dirs_without_projecting_binary_paths(tmp_path: Path) -> None:
