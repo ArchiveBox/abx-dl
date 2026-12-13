@@ -2,6 +2,8 @@
 
 import importlib
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -40,12 +42,28 @@ _TEST_CONFIG_KEYS = frozenset(
 )
 
 
+def _install_test_proxy_ca(home_dir: Path) -> None:
+    ca_cert = os.environ.get("ARCHIVEBOX_PROXY_CA_CERT")
+    if sys.platform != "linux" or not ca_cert:
+        return
+
+    # Hooks keep the isolated HOME. Import only the CI proxy's public root,
+    # not the runner's NSS database. The legacy path also works in new Chrome.
+    nss_dir = home_dir / ".pki" / "nssdb"
+    nss_dir.mkdir(parents=True, mode=0o700)
+    database = f"sql:{nss_dir}"
+    subprocess.run(["certutil", "-N", "--empty-password", "-d", database], check=True)
+    subprocess.run(["certutil", "-A", "-d", database, "-n", "ArchiveBox CI proxy CA", "-t", "C,,", "-i", ca_cert], check=True)
+
+
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory):
     """Isolate mutable state while sharing one managed binary root per test session."""
     original_cwd = Path.cwd()
     original_env = os.environ.copy()
     provided_abxpkg_lib_dir = original_env.get("ABXPKG_LIB_DIR")
+    home_dir = tmp_path / "home"
+    _install_test_proxy_ca(home_dir)
     # Remove any env vars leaked from prior tests before setting the isolated values.
     for key in _TEST_CONFIG_KEYS:
         os.environ.pop(key, None)
@@ -53,7 +71,6 @@ def isolated_config(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory):
         if key.endswith("_BINARY"):
             os.environ.pop(key, None)
 
-    home_dir = tmp_path / "home"
     os.environ["HOME"] = str(home_dir)
     os.environ["XDG_CONFIG_HOME"] = str(home_dir / ".config")
     config_dir = user_config_path("abx")
