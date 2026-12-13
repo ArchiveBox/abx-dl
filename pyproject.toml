@@ -42,7 +42,7 @@ dependencies = [
     "rich>=13.0.0",
     "abxbus==2.5.105",
     "abxpkg==1.13.205",
-    "abx-plugins==1.14.21",
+    "abx-plugins==1.14.22",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "platformdirs>=4.0.0",
