@@ -18,6 +18,7 @@ import psutil
 import pytest
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 
 import abx_dl.cli as cli_module
 from abxpkg.binary_service import BinaryRequestEvent, BinaryService
@@ -284,8 +285,19 @@ def test_cli_interrupts_active_hook(tmp_path: Path, choice: str) -> None:
 
 @pytest.mark.parametrize("phase", ["startup", "running"])
 @pytest.mark.parametrize("choice", ["skip", "retry", "ctrl-c", "noninteractive"])
-def test_cli_interrupts_background_only_capture(tmp_path: Path, choice: str, phase: str) -> None:
+def test_cli_interrupts_background_only_capture(tmp_path: Path, httpserver: HTTPServer, choice: str, phase: str) -> None:
     """The outer CLI must prompt even when no foreground hook owns a wait loop."""
+    request_started = Event()
+    release_response = Event()
+
+    def hold_response(_request) -> Response:
+        # A GET log does not keep the hook alive: a warm origin can finish
+        # before the runner handles SIGINT. Hold the real request instead.
+        request_started.set()
+        release_response.wait()
+        return Response(status=404)
+
+    httpserver.expect_request(re.compile(r"/.*"), method="GET").respond_with_handler(hold_response)
     master, slave = pty.openpty()
     termios.tcsetwinsize(slave, (40, 200))
     output = bytearray()
@@ -293,7 +305,7 @@ def test_cli_interrupts_background_only_capture(tmp_path: Path, choice: str, pha
     env = _cli_env(tmp_path)
     runtime_dir = Path(env["TMP_DIR"]) / "process"
     process = subprocess.Popen(
-        [sys.executable, "-m", "abx_dl", "dl", "--plugins=forumdl", "--dir", str(output_dir), "https://news.ycombinator.com"],
+        [sys.executable, "-m", "abx_dl", "dl", "--plugins=forumdl", "--dir", str(output_dir), httpserver.url_for("/viewtopic.php?t=1")],
         cwd=tmp_path,
         env=env,
         stdin=subprocess.DEVNULL if choice == "noninteractive" else slave,
@@ -328,7 +340,7 @@ def test_cli_interrupts_background_only_capture(tmp_path: Path, choice: str, pha
         assert pid is not None
         children = psutil.Process(process.pid).children(recursive=True)
         if phase == "running":
-            read_until(lambda: any("INFO:root:GET" in log.read_text() for log in runtime_dir.glob("on_Snapshot__33_forumdl.*.stderr.log")))
+            read_until(request_started.is_set)
         process.send_signal(signal.SIGINT)
         if choice == "noninteractive":
             read_until(lambda: process.poll() is not None, timeout=25)
@@ -357,6 +369,7 @@ def test_cli_interrupts_background_only_capture(tmp_path: Path, choice: str, pha
         assert len(interrupted) == (2 if choice == "retry" else 1)
         assert all(record["exit_code"] == 130 for record in interrupted)
     finally:
+        release_response.set()
         if process.poll() is None:
             process.terminate()
             process.wait(timeout=20)
