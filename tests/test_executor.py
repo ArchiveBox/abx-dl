@@ -3001,6 +3001,91 @@ def test_noresults_cleanup_removes_only_empty_plugin_directories(
             assert not plugin_dir.exists()
 
 
+@pytest.mark.parametrize("navigation", ["fresh", "overwritten", "unknown", "retained-output"])
+def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
+    tmp_path: Path,
+    httpserver: HTTPServer,
+    capsys: pytest.CaptureFixture[str],
+    navigation: str,
+) -> None:
+    url = httpserver.url_for("/document")
+    output_dir = tmp_path / "capture"
+    producer = tmp_path / "plugins" / "navigation"
+    consumer = tmp_path / "plugins" / "consumer"
+    producer.mkdir(parents=True)
+    consumer.mkdir()
+    hook = "on_Snapshot__53_consume"
+    reason = "No matching input URL"
+    nav = {"url": url, "finalUrl": url} if navigation != "unknown" else {"url": url}
+    produce = producer / "on_Snapshot__09_navigate.py"
+    produce.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath('navigation.json').write_text({json.dumps(nav)!r})\n")
+    produce.chmod(0o755)
+    (consumer / "config.json").write_text(
+        json.dumps(
+            {
+                "required_plugins": ["navigation"],
+                "output_str_type": "text",
+                "properties": {"CONSUMER_ENABLED": {"type": "boolean", "default": True}},
+                "input_url_patterns": {
+                    hook: {
+                        "navigation_file": "navigation/navigation.json",
+                        "scheme": "https",
+                        "domain": "archivebox.io",
+                        "noresults": reason,
+                    },
+                },
+            },
+        ),
+    )
+    consume = consumer / f"{hook}.py"
+    line = json.dumps({"type": "ArchiveResult", "status": "noresults", "output_str": reason})
+    consume.write_text(f"#!{sys.executable}\nprint({line!r})\n")
+    consume.chmod(0o755)
+    if navigation == "overwritten":
+        previous = output_dir / "navigation" / "navigation.json"
+        previous.parent.mkdir(parents=True)
+        previous.write_text("{}")
+    retained = output_dir / "consumer" / "previous.txt"
+    if navigation == "retained-output":
+        retained.parent.mkdir(parents=True)
+        retained.write_text("previous capture")
+
+    bus = create_bus(total_timeout=10.0, name=f"snapshot_input_url_patterns_{tmp_path.name}")
+    completed: list[SnapshotCompletedEvent] = []
+    processes: list[ProcessEvent] = []
+    bus.on(SnapshotCompletedEvent, lambda event: completed.append(event))
+    bus.on(ProcessEvent, lambda event: processes.append(event))
+    results = _run_download(
+        url,
+        PluginCatalog.discover(producer.parent),
+        output_dir,
+        auto_install=False,
+        emit_jsonl=True,
+        interactive_tty=False,
+        bus=bus,
+    )
+
+    expected_hooks = ["navigation"] if navigation == "fresh" else ["navigation", "consumer"]
+    assert [event.plugin_name for event in processes if event.hook_name.startswith("on_Snapshot")] == expected_hooks
+    assert len(completed) == 1 and not completed[0].error
+    (result,) = (event for event in results if event.plugin == "consumer")
+    assert result.snapshot_id == completed[0].snapshot_id
+    assert (result.hook_name, result.status, result.output_str) == (hook, "noresults", reason)
+    assert [file.path for file in result.output_files] == (["previous.txt"] if navigation == "retained-output" else [])
+    indexed = list(map(json.loads, (output_dir / "index.jsonl").read_text().splitlines()))
+    assert any(record.get("type") == "Process" and record.get("plugin") == "consumer" for record in indexed) == (navigation != "fresh")
+    (result_record,) = (record for record in indexed if record.get("type") == "ArchiveResult" and record.get("plugin") == "consumer")
+    assert (result_record["id"], result_record["snapshot_id"]) == (result.id, result.snapshot_id)
+    assert (result_record["hook_name"], result_record["status"], result_record["output_str"]) == (hook, "noresults", reason)
+    assert [file["path"] for file in result_record["output_files"]] == [file.path for file in result.output_files]
+    assert result_record in list(map(json.loads, capsys.readouterr().out.splitlines()))
+    assert json.loads((output_dir / "navigation" / "navigation.json").read_text()) == nav
+    if navigation == "retained-output":
+        assert retained.read_text() == "previous capture"
+    else:
+        assert not retained.parent.exists()
+
+
 def test_snapshot_hook_waits_only_for_started_output_producers(tmp_path: Path, httpserver: HTTPServer) -> None:
     release_body = threading.Event()
 

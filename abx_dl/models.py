@@ -15,12 +15,12 @@ import re
 import socket
 import sysconfig
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from uuid import uuid4
 
 from abxpkg import BinaryOverrides
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .output_files import OutputFile
 
@@ -112,6 +112,21 @@ class RequiredBinary(BaseModel):
     overrides: BinaryOverrides = Field(default_factory=dict)
 
 
+class SnapshotInputURLPattern(BaseModel):
+    navigation_file: str
+    scheme: Literal["http", "https"]
+    domain: str
+    noresults: str
+
+    @field_validator("navigation_file")
+    @classmethod
+    def snapshot_relative(cls, value: str) -> str:
+        path = PurePosixPath(value)
+        if path.is_absolute() or not path.parts or ".." in path.parts or "\\" in value:
+            raise ValueError("navigation_file must be relative to the snapshot")
+        return value
+
+
 class PluginConfig(BaseModel):
     """Plugin config definition loaded from plugins/<pluginname>/config.json"""
 
@@ -127,6 +142,7 @@ class PluginConfig(BaseModel):
     required_plugins: list[str] = Field(default_factory=list)  # e.g. ['chrome', 'pdf']
     required_plugin_fallbacks: dict[str, str] = Field(default_factory=dict)
     wait_for_background_cleanup: bool = False
+    input_url_patterns: dict[str, SnapshotInputURLPattern] = Field(default_factory=dict)
     # Per-hook output groups are optional ordering edges, not plugin dependencies.
     hook_output_groups: dict[str, list[str]] = Field(default_factory=dict)
     hook_wait_for_output_groups: dict[str, list[str]] = Field(default_factory=dict)

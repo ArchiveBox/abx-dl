@@ -302,6 +302,7 @@ async def parse_input(
         config=runtime_config,
         snapshot_phase_timeout=snapshot_timeout,
         snapshot_cleanup_phase_timeout=snapshot_timeout,
+        emit_jsonl=emit_jsonl,
     )
     await bus.emit(MachineEvent(config=user_config, config_type="user")).now()
     if derived_config:
@@ -567,6 +568,7 @@ async def download(
         config=runtime_config,
         snapshot_phase_timeout=snapshot_phase_timeout,
         snapshot_cleanup_phase_timeout=snapshot_cleanup_phase_timeout,
+        emit_jsonl=emit_jsonl,
     )
     CrawlLifecycleService(
         bus,
