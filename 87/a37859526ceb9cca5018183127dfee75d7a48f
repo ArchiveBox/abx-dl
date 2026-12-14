@@ -1,0 +1,20 @@
+abx_dl/models.py
+  h_923c208e183a7b 18,23,115-129,145
+abx_dl/orchestrator.py
+  h_923c208e183a7b 305,571
+abx_dl/services/snapshot_service.py
+  h_923c208e183a7b 5-6,10-11,13,41,62-132,189,210,243,298-303,327,337-338,340-343,347-351,412-450,476-506,601,752,765-772,783,798
+tests/test_executor.py
+  h_923c208e183a7b 3004-3088
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "87a37859526ceb9cca5018183127dfee75d7a48f",
+  "prompts": {},
+  "humans": {
+    "h_923c208e183a7b": {
+      "author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
