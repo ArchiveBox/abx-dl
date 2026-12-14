@@ -40,15 +40,23 @@
 
 ARG NODE_VERSION=26
 ARG UV_VERSION=0.13.5
+ARG ARCHIVEBOX_BUILD_PROXY_REQUIRED=0
 
 FROM --platform=$TARGETPLATFORM node:${NODE_VERSION}-trixie-slim AS node-runtime
+ARG ARCHIVEBOX_BUILD_PROXY_REQUIRED
 # Drop non-runtime ELF symbols before copying Node into the runtime base.
 # Dynamic symbols required by native addons remain; binutils stays in this stage.
-RUN apt-get update \
+RUN --mount=type=secret,id=archivebox_build_proxy_env \
+    --mount=type=secret,id=archivebox_build_proxy_ca,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_apt,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_wget,mode=0444 \
+    if [ "$ARCHIVEBOX_BUILD_PROXY_REQUIRED" = 1 ]; then . /run/secrets/archivebox_build_proxy_env; fi \
+    && apt-get update \
     && apt-get install -y --no-install-recommends binutils \
     && strip --strip-unneeded /usr/local/bin/node
 
 FROM --platform=$TARGETPLATFORM debian:trixie-slim AS abx-dl-runtime-base
+ARG ARCHIVEBOX_BUILD_PROXY_REQUIRED
 
 ARG UV_VERSION
 ARG NODE_VERSION
@@ -130,7 +138,12 @@ RUN (echo "[i] Docker build for abx-dl starting..." \
 # their owning plugin install hooks in separate layers below.
 # Official Node 26 binaries link libatomic; copying /usr/local from the Node
 # image does not copy that system library. It must exist before plugin installs.
-RUN echo "[+] APT Installing abx-dl bootstrap dependencies for $TARGETPLATFORM..." \
+RUN --mount=type=secret,id=archivebox_build_proxy_env \
+    --mount=type=secret,id=archivebox_build_proxy_ca,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_apt,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_wget,mode=0444 \
+    if [ "$ARCHIVEBOX_BUILD_PROXY_REQUIRED" = 1 ]; then . /run/secrets/archivebox_build_proxy_env; fi \
+    && echo "[+] APT Installing abx-dl bootstrap dependencies for $TARGETPLATFORM..." \
     && apt-get update -qq \
     && apt-get install -qq -y \
         ca-certificates curl dumb-init findutils util-linux procps openssl unzip xz-utils zlib1g libatomic1 \
@@ -141,12 +154,22 @@ COPY --from=node-runtime /usr/local /opt/node
 RUN export PATH="/opt/node/bin:$PATH" \
     && (which node && which npm && node --version && npm --version) | tee -a /VERSION.txt
 
-RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_INSTALL_DIR=/bin sh
+RUN --mount=type=secret,id=archivebox_build_proxy_env \
+    --mount=type=secret,id=archivebox_build_proxy_ca,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_apt,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_wget,mode=0444 \
+    if [ "$ARCHIVEBOX_BUILD_PROXY_REQUIRED" = 1 ]; then . /run/secrets/archivebox_build_proxy_env; fi \
+    && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_INSTALL_DIR=/bin sh
 
 # uv uses XDG_CACHE_HOME/uv here. Mount its actual cache directory so
 # Python downloads and wheel/build caches survive without entering image layers.
-RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
-    echo "[+] UV Creating /venv using python ${PYTHON_VERSION} for ${TARGETPLATFORM}..." \
+RUN --mount=type=secret,id=archivebox_build_proxy_env \
+    --mount=type=secret,id=archivebox_build_proxy_ca,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_apt,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_wget,mode=0444 \
+    --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
+    if [ "$ARCHIVEBOX_BUILD_PROXY_REQUIRED" = 1 ]; then . /run/secrets/archivebox_build_proxy_env; fi \
+    && echo "[+] UV Creating /venv using python ${PYTHON_VERSION} for ${TARGETPLATFORM}..." \
     && uv venv /venv --python "${PYTHON_VERSION}" \
     # Keep the interpreter and its bytecode in the same OCI layer. Bundled pip
     # and desktop GUI tooling do not need precompiled caches in this image.
@@ -210,13 +233,23 @@ FROM abx-dl-runtime-base AS abx-dl-builder
 
 WORKDIR /src/abx-dl
 COPY --from=abx-dl-install-context /src /src
-RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
-    echo "[+] UV Installing external Python dependencies from local package metadata..." \
+RUN --mount=type=secret,id=archivebox_build_proxy_env \
+    --mount=type=secret,id=archivebox_build_proxy_ca,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_apt,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_wget,mode=0444 \
+    --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
+    if [ "$ARCHIVEBOX_BUILD_PROXY_REQUIRED" = 1 ]; then . /run/secrets/archivebox_build_proxy_env; fi \
+    && echo "[+] UV Installing external Python dependencies from local package metadata..." \
     && /venv/bin/python3 -c 'import re, tomllib; paths = ["/src/abxbus/pyproject.toml", "/src/abxpkg/pyproject.toml", "/src/abx-plugins/pyproject.toml", "/src/abx-dl/pyproject.toml"]; skip = {"abxbus", "abxpkg", "abx-plugins", "abx-dl"}; deps = []; [deps.extend(tomllib.load(open(path, "rb"))["project"].get("dependencies", [])) for path in paths]; seen = set(); print("\n".join(dep for dep in deps if (name := re.split(r"[<>=!~;\\[]", dep, 1)[0].strip().lower()) not in skip and not (dep in seen or seen.add(dep))))' > /tmp/abx-dl-requirements.txt \
     && uv pip install --refresh -r /tmp/abx-dl-requirements.txt
 
-RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
-    echo "[*] Installing local abxbus/abxpkg/abx-plugins/abx-dl Python source code..." \
+RUN --mount=type=secret,id=archivebox_build_proxy_env \
+    --mount=type=secret,id=archivebox_build_proxy_ca,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_apt,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_wget,mode=0444 \
+    --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
+    if [ "$ARCHIVEBOX_BUILD_PROXY_REQUIRED" = 1 ]; then . /run/secrets/archivebox_build_proxy_env; fi \
+    && echo "[*] Installing local abxbus/abxpkg/abx-plugins/abx-dl Python source code..." \
     && uv pip install --no-deps /src/abxbus /src/abxpkg /src/abx-plugins /src/abx-dl \
     && /usr/bin/uv pip show abx-dl | tee -a /VERSION.txt \
     && rm -f /venv/bin/uv /venv/bin/uvx \
@@ -227,12 +260,17 @@ RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-
 # and wheel RECORDs. This stage shares installed external Python dependencies,
 # but its source changes cannot invalidate the temporary installer above.
 FROM abx-dl-builder AS abx-dl-packages
-RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
+RUN --mount=type=secret,id=archivebox_build_proxy_env \
+    --mount=type=secret,id=archivebox_build_proxy_ca,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_apt,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_wget,mode=0444 \
+    --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
     --mount=type=bind,from=abxbus,source=.,target=/input/abxbus,rw \
     --mount=type=bind,from=abxpkg,source=.,target=/input/abxpkg,rw \
     --mount=type=bind,from=abx-plugins,source=.,target=/input/abx-plugins,rw \
     --mount=type=bind,source=.,target=/input/abx-dl,rw \
-    uv pip install --no-deps --reinstall /input/abxbus /input/abxpkg /input/abx-plugins /input/abx-dl \
+    if [ "$ARCHIVEBOX_BUILD_PROXY_REQUIRED" = 1 ]; then . /run/secrets/archivebox_build_proxy_env; fi \
+    && uv pip install --no-deps --reinstall /input/abxbus /input/abxpkg /input/abx-plugins /input/abx-dl \
     && rm -f /venv/bin/uv /venv/bin/uvx \
     && rm -rf /venv/lib/python3.*/site-packages/pip* /venv/lib/python3.*/site-packages/setuptools* /venv/lib/python3.*/site-packages/wheel* /venv/bin/pip /venv/bin/pip3 /venv/bin/pip3.* /venv/bin/wheel \
     # Put package source and checked-hash bytecode in the same compressed layer.
@@ -262,9 +300,14 @@ RUN echo "[*] Setting up $ARCHIVEBOX_USER user uid=${DEFAULT_ARCHIVEBOX_UID}..."
 # index; a strict size cap prevents package payloads from slipping back in.
 # The installer venv is a build input, not a permanent image layer. Tool
 # providers persist installations under ABXPKG_LIB_DIR or system package paths.
-RUN --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
+RUN --mount=type=secret,id=archivebox_build_proxy_env \
+    --mount=type=secret,id=archivebox_build_proxy_ca,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_apt,mode=0444 \
+    --mount=type=secret,id=archivebox_build_proxy_wget,mode=0444 \
+    --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
     --mount=type=cache,target=/var/tmp/abxpkg-cache,sharing=locked,mode=1777,id=abxpkg-tmp-$TARGETARCH$TARGETVARIANT \
-    echo "[+] Installing Chrome, then the complete downloader plugin catalog..." \
+    if [ "$ARCHIVEBOX_BUILD_PROXY_REQUIRED" = 1 ]; then . /run/secrets/archivebox_build_proxy_env; fi \
+    && echo "[+] Installing Chrome, then the complete downloader plugin catalog..." \
     && export HOME=/var/tmp/abxpkg-cache XDG_CACHE_HOME=/var/tmp/abxpkg-cache ABXPKG_TMP_CACHE_DIR=/var/tmp/abxpkg-cache \
     # Let uv compile each tool with its own interpreter during installation.
     # Wheels can include source for other Python versions that is never imported;

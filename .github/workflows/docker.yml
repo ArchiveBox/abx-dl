@@ -34,18 +34,11 @@ jobs:
     name: build and test ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     env:
-      # Registry read-back must see the freshly published manifest.
-      NO_PROXY: docker.io,.docker.io,docker.com,.docker.com,ghcr.io
       AUTOTAG_ENABLED: "True"
       AUTOSUMMARY_ENABLED: "True"
       CLAUDECHROME_ENABLED: "True"
       AUTOTAG_MODEL: anthropic/claude-haiku-4-5-20251001
       AUTOSUMMARY_MODEL: anthropic/claude-haiku-4-5-20251001
-    services:
-      wayback:
-        image: ${{ inputs.full_tests && 'nginx:alpine' || '' }}
-        ports:
-          - 80/tcp
     strategy:
       fail-fast: false
       matrix:
@@ -60,9 +53,21 @@ jobs:
             local_tag: archivebox/abx-dl:test-arm64
 
     steps:
-      - name: Set up archivebox-proxy
+      - name: Verify the source ref before connecting archivebox-proxy
         if: >-
-          inputs.full_tests && github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
+          github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        env:
+          CI_CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          set -Eeuo pipefail
+          [[ -z "$CI_CHECKOUT_REF" || "$CI_CHECKOUT_REF" == "$GITHUB_SHA" ]]
+
+      - name: Set up archivebox-proxy
+        id: archivebox_proxy
+        if: >-
+          github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
         with:
@@ -71,7 +76,7 @@ jobs:
           tailscale-tags: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_TAGS }}
           tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
           tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
-          browser: 'true'
+          browser: ${{ inputs.full_tests }}
 
       - name: Checkout abx-dl
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -152,12 +157,107 @@ jobs:
           test -x "$docker_binary"
           "$docker_binary" --version
 
+      - name: Configure archivebox-proxy for Docker Engine
+        id: build_proxy
+        if: steps.archivebox_proxy.outcome == 'success'
+        shell: bash
+        env:
+          DOCKER_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -Eeuo pipefail
+          [[ "${DOCKER_RUNNER_ENVIRONMENT:?}" == github-hosted ]]
+          : "${HTTPS_PROXY:?archivebox-proxy is required}"
+          test -s "$SSL_CERT_FILE"
+          dir="$(mktemp -d "$RUNNER_TEMP/archivebox-build-proxy.XXXXXX")"
+          cp "$SSL_CERT_FILE" "$dir/ca.pem"
+          printf '::add-mask::%s\n' "$HTTPS_PROXY"
+          # Buildx asks Docker Engine to pull BuildKit before the builder exists.
+          # Keep the existing daemon settings and set its proxy before that pull.
+          daemon_config=/etc/docker/daemon.json
+          if sudo test -f "$daemon_config"; then
+            # Only the read needs root; keep the temporary copy owned by the runner.
+            # shellcheck disable=SC2024
+            sudo cat "$daemon_config" >"$dir/daemon-original.json"
+          else
+            printf '{}\n' >"$dir/daemon-original.json"
+          fi
+          python - "$dir/daemon-original.json" >"$dir/daemon.json" <<'PYTHON'
+          import json
+          import os
+          import sys
+
+          with open(sys.argv[1]) as original:
+              config = json.load(original)
+          if not isinstance(config, dict):
+              raise SystemExit("Docker Engine configuration must be an object")
+          config["proxies"] = {
+              **config.get("proxies", {}),
+              "http-proxy": os.environ["HTTP_PROXY"],
+              "https-proxy": os.environ["HTTPS_PROXY"],
+              "no-proxy": "localhost,127.0.0.1,::1",
+          }
+          json.dump(config, sys.stdout)
+          PYTHON
+          sudo dockerd --validate --config-file "$dir/daemon.json"
+          sudo install -m 0644 "$ARCHIVEBOX_PROXY_CA_CERT" /usr/local/share/ca-certificates/archivebox-proxy.crt
+          sudo update-ca-certificates
+          sudo install -D -m 0600 "$dir/daemon.json" "$daemon_config"
+          sudo systemctl restart docker
+          [[ "$("$DOCKER_BINARY" info --format '{{.HTTPSProxy}}')" == "$HTTPS_PROXY" ]]
+
+          printf 'Acquire::https::CAInfo "/run/secrets/archivebox_build_proxy_ca";\n' >"$dir/apt.conf"
+          printf 'ca_certificate = /run/secrets/archivebox_build_proxy_ca\n' >"$dir/wgetrc"
+          {
+            for name in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy; do
+              printf 'export %s=%q\n' "$name" "${!name}"
+            done
+            cat <<'BUILD_PROXY_ENV'
+          test -s /run/secrets/archivebox_build_proxy_ca || return 1
+          test -s /run/secrets/archivebox_build_proxy_apt || return 1
+          test -s /run/secrets/archivebox_build_proxy_wget || return 1
+          export SSL_CERT_FILE=/run/secrets/archivebox_build_proxy_ca
+          export CURL_CA_BUNDLE="$SSL_CERT_FILE" REQUESTS_CA_BUNDLE="$SSL_CERT_FILE" GIT_SSL_CAINFO="$SSL_CERT_FILE"
+          export NODE_EXTRA_CA_CERTS="$SSL_CERT_FILE" NODE_USE_ENV_PROXY=1
+          export APT_CONFIG=/run/secrets/archivebox_build_proxy_apt WGETRC=/run/secrets/archivebox_build_proxy_wget
+          BUILD_PROXY_ENV
+          } >"$dir/env"
+          {
+            echo 'files<<BUILD_PROXY_FILES'
+            echo "archivebox_build_proxy_env=$dir/env"
+            echo "archivebox_build_proxy_ca=$dir/ca.pem"
+            echo "archivebox_build_proxy_apt=$dir/apt.conf"
+            echo "archivebox_build_proxy_wget=$dir/wgetrc"
+            echo 'BUILD_PROXY_FILES'
+            echo 'buildkitd_opts<<BUILDKIT_OPTS'
+            printf 'env.HTTP_PROXY=%s\nenv.HTTPS_PROXY=%s\n' "$HTTP_PROXY" "$HTTPS_PROXY"
+            printf '%s\n' 'env.NO_PROXY=localhost'
+            echo 'BUILDKIT_OPTS'
+          } >>"$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
           version: v0.35.0
-          driver-opts: image=moby/buildkit:v0.31.2
+          driver: docker-container
+          driver-opts: |
+            image=moby/buildkit:v0.31.2
+            ${{ steps.build_proxy.outputs.buildkitd_opts }}
+
+      - name: Trust archivebox-proxy in BuildKit
+        if: steps.build_proxy.outcome == 'success'
+        shell: bash
+        env:
+          BUILDX_NODES: ${{ steps.buildx.outputs.nodes }}
+        run: |
+          set -Eeuo pipefail
+          node="$(python -c 'import json,sys; nodes=json.load(sys.stdin); assert len(nodes)==1; print(nodes[0]["name"])' <<<"$BUILDX_NODES")"
+          # BuildKit's Git source does not inherit GIT_SSL_CAINFO from the daemon,
+          # so the builder's own default trust bundle must contain the proxy CA.
+          "$DOCKER_BINARY" exec -i "buildx_buildkit_${node}" sh -ec '
+            test -s /etc/ssl/certs/ca-certificates.crt
+            { printf "\n"; cat; } >>/etc/ssl/certs/ca-certificates.crt
+          ' <"$ARCHIVEBOX_PROXY_CA_CERT"
 
       - name: Available platforms
         run: echo '${{ steps.buildx.outputs.platforms }}'
@@ -255,6 +355,8 @@ jobs:
             ABX_PLUGINS_VERSION=${{ env.ABX_PLUGINS_VERSION }}
             ABX_DL_VERSION=${{ env.ABX_DL_VERSION }}
             ABX_DL_COMMIT_HASH=${{ github.sha }}
+            ARCHIVEBOX_BUILD_PROXY_REQUIRED=${{ steps.build_proxy.outcome == 'success' && '1' || '0' }}
+          secret-files: ${{ steps.build_proxy.outputs.files }}
           build-contexts: |
             abxbus=${{ runner.temp }}/abxbus
             abxpkg=${{ runner.temp }}/abxpkg
@@ -308,17 +410,19 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: '"${UV_BINARY}" run --no-cache --no-sync --no-sources python bin/check_ai_credentials.py'
 
-      - name: Configure local Wayback submission service
+      - name: Start local Wayback submission service
         if: inputs.full_tests
+        shell: bash
         run: |
           set -Eeuo pipefail
-          docker cp .github/fixtures/wayback.conf '${{ job.services.wayback.id }}:/etc/nginx/conf.d/default.conf'
-          docker exec '${{ job.services.wayback.id }}' nginx -t
-          docker restart '${{ job.services.wayback.id }}'
-          # Restarting reallocates ephemeral ports; the job service context is stale.
-          WAYBACK_PORT="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "80/tcp") 0).HostPort}}' '${{ job.services.wayback.id }}')"
+          # Job services pull their images before the job can configure Docker's proxy.
+          container="$("$DOCKER_BINARY" run --detach --rm --publish 80/tcp \
+            --volume "$GITHUB_WORKSPACE/.github/fixtures/wayback.conf:/etc/nginx/conf.d/default.conf:ro" nginx:alpine)"
+          echo "WAYBACK_CONTAINER_ID=$container" >>"$GITHUB_ENV"
+          "$DOCKER_BINARY" exec "$container" nginx -t
+          WAYBACK_PORT="$("$DOCKER_BINARY" inspect --format '{{(index (index .NetworkSettings.Ports "80/tcp") 0).HostPort}}' "$container")"
           test -n "$WAYBACK_PORT"
-          echo "WAYBACK_PORT=$WAYBACK_PORT" >> "$GITHUB_ENV"
+          echo "WAYBACK_PORT=$WAYBACK_PORT" >>"$GITHUB_ENV"
 
       - name: Validate real crawl inside Docker image
         id: real_crawl
@@ -527,3 +631,9 @@ jobs:
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 90
+
+      - name: Stop local Wayback submission service
+        if: always() && env.WAYBACK_CONTAINER_ID != ''
+        shell: bash
+        run: |
+          "$DOCKER_BINARY" stop "$WAYBACK_CONTAINER_ID"
