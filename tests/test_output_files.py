@@ -248,3 +248,20 @@ def test_saved_manifest_fills_only_absent_metadata(as_list: bool) -> None:
     }
     assert manifest.total_size == 16
     assert manifest.mimetypes == ["text/html"]
+
+
+def test_output_manifest_only_follows_host_approved_files(tmp_path: Path) -> None:
+    source = tmp_path / "first/gallerydl/photo.jpg"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"retained bytes")
+    output = tmp_path / "next/gallerydl"
+    output.mkdir(parents=True)
+    link = output / source.name
+    link.symlink_to(os.path.relpath(source, output))
+    other = output / "other.jpg"
+    other.symlink_to(link.readlink())
+    manifest = OutputManifest.scan(output, containment_root=output.parent, shared_file=lambda path: path == link)
+    assert manifest.as_mapping()["photo.jpg"]["size"] == len(source.read_bytes())
+    assert link.is_symlink() and link.samefile(source)
+    assert not other.is_symlink()
+    assert (output / "other.jpg.broken-symlink.txt").is_file()

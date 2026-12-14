@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import BinaryIO, ClassVar, Literal, TextIO
 from collections.abc import Awaitable, Callable
@@ -305,6 +306,8 @@ class ProcessService(BaseService):
         ProcessCompletedEvent,
         ProcessKillEvent,
     ]
+
+    shared_file: Callable[[dict[str, str], Path], bool] | None = None
 
     def __init__(
         self,
@@ -1042,6 +1045,7 @@ class ProcessService(BaseService):
                 plugin_output_dir,
                 file_paths=files_after - files_before,
                 containment_root=plugin_output_dir.parent,
+                shared_file=partial(self.shared_file, event.env) if self.shared_file else None,
             )
             if returncode == 0 and not stdout.strip() and (signal_match := SHELL_SIGNAL_STDERR_RE.search(stderr)):
                 returncode = 128 + int(signal_match.group(1))

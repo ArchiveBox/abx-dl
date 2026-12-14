@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from functools import partial
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from abxbus import BaseEvent, EventBus
@@ -61,6 +63,8 @@ class ArchiveResultService(BaseService):
         ProcessCompletedEvent,
     ]
     EMITS: ClassVar[list[type[BaseEvent]]] = [ArchiveResultEvent]
+
+    shared_file: Callable[[dict[str, str], Path], bool] | None = None
 
     def __init__(self, bus: EventBus, *, emit_jsonl: bool, catalog: PluginCatalog | None = None):
         self.emit_jsonl = emit_jsonl
@@ -122,6 +126,7 @@ class ArchiveResultService(BaseService):
             output_dir,
             containment_root=output_dir.parent,
             primary_output=primary_output,
+            shared_file=partial(self.shared_file, process_event.env) if self.shared_file else None,
         )
         archive_result_payload["snapshot_id"] = snapshot_event.snapshot_id
         archive_result_payload["plugin"] = event.plugin_name

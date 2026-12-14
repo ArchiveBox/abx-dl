@@ -8,7 +8,7 @@ import os
 import stat
 from pathlib import Path
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -129,8 +129,9 @@ class OutputManifest(BaseModel):
         file_paths: Iterable[Path] | None = None,
         *,
         containment_root: Path | None = None,
+        shared_file: Callable[[Path], bool] | None = None,
     ) -> OutputManifest:
-        return cls.from_files(scan_output_files(output_dir, file_paths, containment_root=containment_root))
+        return cls.from_files(scan_output_files(output_dir, file_paths, containment_root=containment_root, shared_file=shared_file))
 
     def as_mapping(self) -> dict[str, dict[str, Any]]:
         return {output_file.path: output_file.model_dump(exclude={"path"}) for output_file in self.files}
@@ -175,6 +176,7 @@ def scan_output_files(
     *,
     containment_root: Path | None = None,
     primary_output: str = "",
+    shared_file: Callable[[Path], bool] | None = None,
 ) -> list[OutputFile]:
     """Collect metadata for real hook output files, excluding process artifacts.
 
@@ -198,16 +200,24 @@ def scan_output_files(
             stat_result = file_path.lstat()
         except OSError:
             continue
-        if stat.S_ISLNK(stat_result.st_mode):
-            _neutralize_escaping_symlink(file_path, containment_root)
-            continue
+        linked = stat.S_ISLNK(stat_result.st_mode)
+        if linked:
+            # Only the embedding host can vouch for retained files outside
+            # this snapshot. Never traverse directory links or chmod a target.
+            if not shared_file or file_path.parent != output_dir or not shared_file(file_path):
+                _neutralize_escaping_symlink(file_path, containment_root)
+                continue
+            try:
+                stat_result = file_path.stat()
+            except OSError:
+                continue
         if not stat.S_ISREG(stat_result.st_mode):
             continue
         if file_path.name == ".DS_Store":
             continue
         if ".hooks" in file_path.relative_to(output_dir).parts:
             continue
-        if stat_result.st_mode & EXECUTABLE_BITS:
+        if not linked and stat_result.st_mode & EXECUTABLE_BITS:
             try:
                 file_path.chmod(stat_result.st_mode & ~EXECUTABLE_BITS)
             except OSError:
