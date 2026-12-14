@@ -185,3 +185,56 @@ def test_background_hook_memory_limit_kills_real_downloader_child(tmp_path: Path
         await bus.destroy(clear=False)
 
     asyncio.run(run())
+
+
+def test_shared_memory_check_stops_only_the_tree_that_grows(tmp_path: Path) -> None:
+    bus = create_bus(total_timeout=30, name=f"memory_shared_{tmp_path.name}")
+    service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
+    grow = (
+        "import time\ntime.sleep(1.5)\ndata = bytearray(144 * 1024**2)\nfor i in range(0, len(data), 4096): data[i] = 1\ntime.sleep(10)\n"
+    )
+    loader = (
+        f"import subprocess, sys\nchild = subprocess.Popen([sys.executable, '-c', {grow!r}])\nprint(child.pid, flush=True)\nchild.wait()\n"
+    )
+
+    async def run() -> None:
+        env = {**os.environ, "MEMORY_LIMIT": str(96 * 1024**2)}
+        events = [
+            bus.emit(
+                ProcessEvent(
+                    plugin_name="memory_test",
+                    hook_name=name,
+                    hook_path=sys.executable,
+                    hook_args=["-c", program],
+                    is_background=False,
+                    output_dir=str(tmp_path / name),
+                    env=env,
+                    timeout=12,
+                ),
+            )
+            for name, program in (
+                ("grows", loader),
+                ("quiet", "import time; time.sleep(3); print('quiet finished')"),
+                ("short", "print('short finished')"),
+            )
+        ]
+        try:
+            await asyncio.gather(*(event.now() for event in events))
+            completed = [await bus.find(ProcessCompletedEvent, child_of=event, past=True, future=False) for event in events]
+            large, quiet, short = completed
+            assert large is not None and quiet is not None and short is not None
+            assert large.exit_code != 0
+            assert "memory limit exceeded" in large.stderr
+            assert quiet.exit_code == 0 and "quiet finished" in quiet.stdout
+            assert short.exit_code == 0 and "short finished" in short.stdout
+            assert not service._memory_checks
+            child_pid = int(large.stdout.splitlines()[0])
+            try:
+                assert psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                pass
+        finally:
+            await service.stop()
+            await bus.destroy(clear=False)
+
+    asyncio.run(run())

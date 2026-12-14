@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import BinaryIO, ClassVar, Literal, TextIO
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 
 import click
@@ -116,6 +117,66 @@ class _OutputStreamState:
     memory_error: str = ""
 
 
+@dataclass
+class _HookMemoryCheck:
+    event: ProcessStartedEvent
+    limit: int
+    minimum_free: int
+    stream: _OutputStreamState
+    first_sample: asyncio.Future[None]
+    in_flight: asyncio.Future[None] | None = None
+    error: Exception | None = None
+
+
+def _processes_by_parent() -> dict[int, list[int]]:
+    parents: dict[int, list[int]] = defaultdict(list)
+    if sys.platform.startswith("linux"):
+        # Read only the parent edge from each kernel stat entry. Creating a
+        # psutil Process for every unrelated PID before walking the owned trees
+        # would do additional identity reads unrelated to the guard.
+        with os.scandir(psutil.PROCFS_PATH) as entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    stat = (Path(entry.path) / "stat").read_bytes()
+                    _state, ppid, _rest = stat.rpartition(b") ")[2].split(None, 2)
+                    parents[int(ppid)].append(int(entry.name))
+                except (OSError, ValueError):
+                    continue
+    else:
+        for process in psutil.process_iter():
+            try:
+                parents[process.ppid()].append(process.pid)
+            except psutil.Error:
+                continue
+    return parents
+
+
+def _owned_descendants(process: psutil.Process, parents: dict[int, list[int]]) -> list[psutil.Process]:
+    children: list[psutil.Process] = []
+    pending = [process]
+    seen = {process.pid}
+    while pending:
+        parent = pending.pop()
+        for pid in parents.get(parent.pid, []):
+            if pid in seen:
+                continue
+            try:
+                # process_iter may retain objects across samples. The parent
+                # map is only a lead; refresh every candidate's identity and
+                # edge before charging memory or allowing a signal.
+                child = psutil.Process(pid)
+                if child.create_time() < parent.create_time() or child.ppid() != parent.pid or not parent.is_running():
+                    continue
+            except psutil.Error:
+                continue
+            seen.add(pid)
+            children.append(child)
+            pending.append(child)
+    return children
+
+
 def _available_memory() -> tuple[int, str]:
     """Return RAM headroom under both host and visible cgroup v2 limits."""
     available, scope = psutil.virtual_memory().available, "Host"
@@ -169,7 +230,13 @@ def _kill_owned_hook_tree(event: ProcessStartedEvent, process: psutil.Process, c
     return signalled
 
 
-def _enforce_memory_limit(event: ProcessStartedEvent, limit: int, minimum_free: int = 0) -> str:
+def _enforce_memory_limit(
+    event: ProcessStartedEvent,
+    limit: int,
+    minimum_free: int = 0,
+    *,
+    parents: dict[int, list[int]] | None = None,
+) -> str:
     """Best-effort bound for an owned hook tree, not an OS allocation limit."""
     if not event.pid or event.subprocess.returncode is not None:
         return ""
@@ -179,7 +246,7 @@ def _enforce_memory_limit(event: ProcessStartedEvent, limit: int, minimum_free: 
         return ""
     try:
         process = psutil.Process(event.pid)
-        children = process.children(recursive=True)
+        children = process.children(recursive=True) if parents is None else _owned_descendants(process, parents)
         used = process.memory_info().rss
         for child in children:
             try:
@@ -205,6 +272,25 @@ def _enforce_memory_limit(event: ProcessStartedEvent, limit: int, minimum_free: 
         return reason if _kill_owned_hook_tree(event, process, children) is not None else ""
     except (psutil.Error, OSError):
         return ""
+
+
+def _enforce_memory_limits(checks: list[_HookMemoryCheck]) -> list[str | Exception]:
+    # All active hooks in a pass see the same current parent census. A quiet
+    # hook already known to use little RSS needs its check, not a second walk
+    # of every PID on the host before almost the same set of checks.
+    try:
+        parents = _processes_by_parent() if len(checks) > 1 else None
+    except (OSError, psutil.Error):
+        # Without a readable process table these checks have no sample, just
+        # like a failed children() call in the single-hook guard.
+        return [""] * len(checks)
+    results: list[str | Exception] = []
+    for check in checks:
+        try:
+            results.append(_enforce_memory_limit(check.event, check.limit, check.minimum_free, parents=parents))
+        except Exception as error:
+            results.append(error)
+    return results
 
 
 def _open_process_spawn_files(
@@ -333,6 +419,9 @@ class ProcessService(BaseService):
         self._background_completion_tasks: set[asyncio.Task[Process | None]] = set()
         self._shutdown_hook_ids: set[str] = set()
         self._completed_process_event_ids: set[str] = set()
+        self._memory_checks: dict[str, _HookMemoryCheck] = {}
+        self._memory_check_wakeup = asyncio.Event()
+        self._memory_check_task: asyncio.Task[None] | None = None
         super().__init__(bus)
         self.bus.on(CrawlPauseEvent, self.on_CrawlPauseEvent)
         self.bus.on(CrawlAbortEvent, self.on_CrawlAbortEvent)
@@ -1342,6 +1431,48 @@ class ProcessService(BaseService):
             grace_period=grace_period,
         )
 
+    async def _run_memory_checks(self) -> None:
+        loop = asyncio.get_running_loop()
+        next_pass = loop.time()
+        while self._memory_checks:
+            self._memory_check_wakeup.clear()
+            periodic = loop.time() >= next_pass
+            for check in self._memory_checks.values():
+                if check.stream.stop_requested.is_set() and not check.first_sample.done():
+                    check.first_sample.set_result(None)
+            checks = [
+                check
+                for check in self._memory_checks.values()
+                if not check.stream.stop_requested.is_set()
+                and not check.stream.memory_error
+                and check.error is None
+                and (periodic or not check.first_sample.done())
+            ]
+            if checks:
+                for check in checks:
+                    check.in_flight = loop.create_future()
+                try:
+                    results = await loop.run_in_executor(_PROCESS_CONTROL_EXECUTOR, _enforce_memory_limits, checks)
+                except Exception as error:
+                    results = [error] * len(checks)
+                for check, result in zip(checks, results, strict=True):
+                    if isinstance(result, Exception):
+                        check.error = result
+                    else:
+                        check.stream.memory_error = result
+                    if not check.first_sample.done():
+                        check.first_sample.set_result(None)
+                    if check.in_flight is not None:
+                        check.in_flight.set_result(None)
+                        check.in_flight = None
+            if periodic:
+                next_pass = loop.time() + 1.0
+            if self._memory_checks:
+                try:
+                    await asyncio.wait_for(self._memory_check_wakeup.wait(), max(0.0, next_pass - loop.time()))
+                except TimeoutError:
+                    pass
+
     async def _stream_output(
         self,
         *,
@@ -1363,18 +1494,21 @@ class ProcessService(BaseService):
         poll_interval = STDOUT_POLL_INTERVAL
         memory_limit = int(event.env.get(f"{event.plugin_name.upper()}_MEMORY_LIMIT", event.env.get("MEMORY_LIMIT", "0")))
         minimum_free = int(event.env.get("MEMORY_MIN_FREE", "0"))
-        next_memory_check = 0.0
+        check = None
         try:
+            if (memory_limit > 0 or minimum_free > 0) and not state.stop_requested.is_set():
+                first_sample: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+                check = _HookMemoryCheck(event, memory_limit, minimum_free, state, first_sample)
+                self._memory_checks[event.event_id] = check
+                self._memory_check_wakeup.set()
+                if self._memory_check_task is None or self._memory_check_task.done():
+                    self._memory_check_task = asyncio.create_task(self._run_memory_checks(), context=contextvars.Context())
+                # A brief hook must still receive its first check immediately,
+                # not disappear between two periodic samples.
+                await first_sample
             while not state.stop_requested.is_set():
-                if (memory_limit > 0 or minimum_free > 0) and not state.memory_error and time.monotonic() >= next_memory_check:
-                    state.memory_error = await asyncio.get_running_loop().run_in_executor(
-                        _PROCESS_CONTROL_EXECUTOR,
-                        _enforce_memory_limit,
-                        event,
-                        memory_limit,
-                        minimum_free,
-                    )
-                    next_memory_check = time.monotonic() + 1.0
+                if check is not None and check.error is not None:
+                    raise check.error
                 read_stdout = await self._emit_new_output_lines(
                     event=event,
                     proc=proc,
@@ -1405,8 +1539,20 @@ class ProcessService(BaseService):
                     await asyncio.wait_for(state.stop_requested.wait(), poll_interval)
                 except TimeoutError:
                     pass
+            if check is not None:
+                # The terminating signal may arrive before the executor has
+                # reported its diagnostic. Completion must retain the reason
+                # for an in-flight check, just as it waited for the old check.
+                if check.in_flight is not None:
+                    await asyncio.shield(check.in_flight)
+                if check.error is not None:
+                    raise check.error
         except asyncio.CancelledError:
             return
+        finally:
+            if check is not None:
+                self._memory_checks.pop(event.event_id, None)
+                self._memory_check_wakeup.set()
 
     async def _emit_new_output_lines(
         self,
