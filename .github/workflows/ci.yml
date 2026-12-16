@@ -31,6 +31,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      id-token: write
     outputs:
       run_tests: ${{ steps.gate.outputs.run_tests }}
       platform: ${{ steps.gate.outputs.platform }}
@@ -78,6 +79,19 @@ jobs:
         uses: ArchiveBox/monorepo/.github/actions/select-ci-runner@main
         with:
           github-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
+      - name: Set up archivebox-proxy
+        if: >-
+          steps.gate.outputs.run_tests == 'true' &&
+          github.repository == 'ArchiveBox/abx-dl' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
+        with:
+          proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
+          ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+          tailscale-tags: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_TAGS }}
+          tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
+          tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
 
       - name: Install uv
         if: steps.gate.outputs.run_tests == 'true'
