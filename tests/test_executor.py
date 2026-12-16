@@ -3270,9 +3270,18 @@ def test_process_completion_waits_for_stdout_consumers(tmp_path: Path) -> None:
         snapshot_task = asyncio.create_task(snapshot_event.now())
         await asyncio.wait_for(stdout_listener_started.wait(), timeout=5.0)
         assert await bus.find(ProcessCompletedEvent, past=True, future=False, plugin_name="parse_txt_urls") is None
+        # The child can exit while a stdout consumer still holds completion.
+        started = await bus.find(ProcessStartedEvent, past=True, future=False, plugin_name="parse_txt_urls")
+        assert isinstance(started, ProcessStartedEvent)
+        await started.subprocess.wait()
+        await asyncio.sleep(0.1)
+        released_at = datetime.now().timestamp()
         release_stdout_listener.set()
         await (await snapshot_task).event_results_list()
         await bus.wait_until_idle()
+        completed = await bus.find(ProcessCompletedEvent, past=True, future=False, plugin_name="parse_txt_urls")
+        assert isinstance(completed, ProcessCompletedEvent)
+        assert datetime.fromisoformat(completed.end_ts).timestamp() < released_at
 
     asyncio.run(run())
 

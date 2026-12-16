@@ -1090,6 +1090,10 @@ class ProcessService(BaseService):
             nonlocal interrupted
             if timed_out or cancellation is not None:
                 await graceful_kill_process(process)
+            # Record the child's exit before waiting for stdout consumers,
+            # remote file scans or an interrupt prompt. These can outlive the
+            # process by seconds, but completion still needs all their results.
+            proc.ended_at = now_iso()
             # Streaming consumers and both final drains share reader ownership.
             # Shield the whole finish operation: cancelling between its reads
             # and emissions must not strand final stdout bytes or skip stderr.
@@ -1200,7 +1204,6 @@ class ProcessService(BaseService):
             proc.status = status
             proc.stdout = stdout
             proc.stderr = stderr
-            proc.ended_at = now_iso()
 
             index_path = plugin_output_dir.parent / "index.jsonl"
             # A silent skip has no diagnostics to retain. Leaving empty logs
