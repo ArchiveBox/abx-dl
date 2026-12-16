@@ -40,9 +40,9 @@ classifiers = [
 dependencies = [
     "rich-click>=1.8.0",
     "rich>=13.0.0",
-    "abxbus==2.5.105",
-    "abxpkg==1.13.208",
-    "abx-plugins==1.14.54",
+    "abxbus==2.5.109",
+    "abxpkg==1.13.214",
+    "abx-plugins==1.14.66",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "platformdirs>=4.0.0",
