@@ -230,11 +230,35 @@ def _kill_owned_hook_tree(event: ProcessStartedEvent, process: psutil.Process, c
     return signalled
 
 
+def _wait_for_killed_descendants(descendants: list[psutil.Process]) -> None:
+    # SIGKILL delivery is asynchronous. The leader can exit before a child
+    # finishes kernel I/O. Leave reaping to their subprocess owners.
+    # wait_procs() competes with asyncio's child watcher for exit statuses.
+    # Keep this non-reaping observation even after the temporary psutil
+    # 7.2.2 exclusion is removed: its upstream pidfd/EINVAL fix does not make
+    # two independent waiters safe. Only the subprocess owner may reap.
+    deadline = time.monotonic() + 1.0
+    while descendants:
+        running = []
+        for child in descendants:
+            try:
+                if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+                    running.append(child)
+            except psutil.NoSuchProcess:
+                pass
+        remaining = deadline - time.monotonic()
+        if not running or remaining <= 0:
+            break
+        descendants = running
+        time.sleep(min(0.01, remaining))
+
+
 def _enforce_memory_limit(
     event: ProcessStartedEvent,
     limit: int,
     minimum_free: int = 0,
     *,
+    killed: list[psutil.Process],
     parents: dict[int, list[int]] | None = None,
 ) -> str:
     """Best-effort bound for an owned hook tree, not an OS allocation limit."""
@@ -269,7 +293,10 @@ def _enforce_memory_limit(
             return ""
         # The normal browser flush grace cannot contain memory growth. A
         # leader signal can miss while this verified tree still has children.
-        return reason if _kill_owned_hook_tree(event, process, children) is not None else ""
+        if _kill_owned_hook_tree(event, process, children) is None:
+            return ""
+        killed.extend(children)
+        return reason
     except (psutil.Error, OSError):
         return ""
 
@@ -285,11 +312,16 @@ def _enforce_memory_limits(checks: list[_HookMemoryCheck]) -> list[str | Excepti
         # like a failed children() call in the single-hook guard.
         return [""] * len(checks)
     results: list[str | Exception] = []
+    killed: list[psutil.Process] = []
     for check in checks:
         try:
-            results.append(_enforce_memory_limit(check.event, check.limit, check.minimum_free, parents=parents))
+            results.append(_enforce_memory_limit(check.event, check.limit, check.minimum_free, killed=killed, parents=parents))
         except Exception as error:
             results.append(error)
+    # Signal every over-limit tree before waiting once for the whole pass.
+    # Completion and output scanning must not race a dying downloader.
+    if killed:
+        _wait_for_killed_descendants(killed)
     return results
 
 
@@ -706,26 +738,7 @@ class ProcessService(BaseService):
                     child.kill()
             except psutil.Error:
                 pass
-        # SIGKILL delivery is asynchronous. Wait until descendants stop before
-        # the caller's os._exit(), but leave reaping to their subprocess owners.
-        # wait_procs() competes with asyncio's child watcher for exit statuses.
-        # Keep this non-reaping observation even after the temporary psutil
-        # 7.2.2 exclusion is removed: its upstream pidfd/EINVAL fix does not make
-        # two independent waiters safe. Only the subprocess owner may reap.
-        deadline = time.monotonic() + 1.0
-        while descendants:
-            running = []
-            for child in descendants:
-                try:
-                    if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
-                        running.append(child)
-                except psutil.NoSuchProcess:
-                    pass
-            remaining = deadline - time.monotonic()
-            if not running or remaining <= 0:
-                break
-            descendants = running
-            time.sleep(min(0.01, remaining))
+        _wait_for_killed_descendants(descendants)
 
     async def on_ProcessEvent(self, event: ProcessEvent) -> Process | None:
         """Run each ProcessEvent exactly once even if the bus observes it twice."""
