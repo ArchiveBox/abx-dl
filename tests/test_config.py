@@ -72,6 +72,9 @@ def test_isolated_config_shares_managed_binaries_but_isolates_mutable_state(
     config_dir = Path(os.environ["CONFIG_DIR"])
 
     assert Path(os.environ["ABXPKG_LIB_DIR"]) == session_lib_dir
+    # Both xdist workers must see the browser installed by the CI preflight.
+    if (tools := os.environ.get("RUNNER_TOOL_CACHE")) and session_lib_dir.is_relative_to(Path(tools) / "abxpkg"):
+        assert session_lib_dir == Path(tools) / "abxpkg" / os.environ["GITHUB_REPOSITORY"] / os.environ["RUNNER_NAME"]
     assert not session_lib_dir.is_relative_to(home)
     assert not session_lib_dir.is_relative_to(tmp_path)
     assert home.parent == tmp_path.parent == tmp_path_factory.getbasetemp()
