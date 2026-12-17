@@ -67,6 +67,29 @@ def test_empty_output_cleanup_applies_to_every_catalog_plugin(tmp_path: Path, en
             assert (directory / entry).read_bytes() == b"saved content"
 
 
+def test_empty_output_cleanup_only_removes_existing_metadata_and_empty_directories(tmp_path: Path) -> None:
+    populated = tmp_path / "dom"
+    populated.mkdir()
+    (populated / "output.html").write_text("<p>Saved page</p>")
+    empty = tmp_path / "wget"
+    empty.mkdir()
+    profile = cProfile.Profile()
+    with profile:
+        remove_empty_output_dirs([populated, empty, tmp_path / "missing"])
+
+    assert (populated / "output.html").read_text() == "<p>Saved page</p>"
+    assert not empty.exists()
+    # rclone can issue a remote request for each attempted unlink or rmdir.
+    assert sum(entry.callcount for entry in profile.getstats() if isinstance(entry.code, str) and ".rmdir>" in entry.code) == 1
+    assert sum(entry.callcount for entry in profile.getstats() if isinstance(entry.code, str) and ".unlink>" in entry.code) == 0
+
+    metadata = populated / ".DS_Store"
+    metadata.write_bytes(b"Finder metadata")
+    remove_empty_output_dirs([populated])
+    assert not metadata.exists()
+    assert (populated / "output.html").read_text() == "<p>Saved page</p>"
+
+
 def test_empty_output_cleanup_preserves_subdirectories_and_symlink_targets(tmp_path: Path) -> None:
     target = tmp_path / "target"
     target.mkdir()

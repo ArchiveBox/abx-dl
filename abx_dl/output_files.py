@@ -36,17 +36,43 @@ def remove_empty_output_dirs(output_dirs: Iterable[Path]) -> None:
     Discard Finder metadata, then use atomic rmdir without removing captures,
     failed-hook logs, subdirectories, or symlink targets.
     """
-    for output_dir in set(output_dirs):
-        if output_dir.is_symlink():
-            continue
+
+    def inspect_directory(directory: Path) -> tuple[Path, bool, bool]:
+        # A missing .DS_Store can cost a remote lookup per plugin. One shallow
+        # listing also prevents rclone from trying to remove populated prefixes.
         try:
-            (output_dir / ".DS_Store").unlink(missing_ok=True)
-            output_dir.rmdir()
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return directory, False, False
+            has_metadata = has_output = False
+            try:
+                listing = os.scandir(directory)
+            except PermissionError:
+                # Search-only directories still allow the original exact operations.
+                return directory, True, True
+            with listing as entries:
+                for entry in entries:
+                    if entry.name == ".DS_Store":
+                        has_metadata = True
+                    else:
+                        has_output = True
+                    if has_metadata and has_output:
+                        break
+            return directory, has_metadata, not has_output
+        except (FileNotFoundError, NotADirectoryError):
+            return directory, False, False
+
+    # Share the inventory pool across captures. Keep rmdir atomic in case a
+    # writer creates a file after the listing.
+    for output_dir, has_metadata, empty in _OUTPUT_READS.map(inspect_directory, set(output_dirs)):
+        try:
+            if has_metadata and not output_dir.is_symlink():
+                (output_dir / ".DS_Store").unlink(missing_ok=True)
+            if empty:
+                output_dir.rmdir()
         except OSError as error:
             # rclone's NFS mount reports EIO for rmdir on a populated
-            # prefix. Confirm it contains output before treating that as
-            # ENOTEMPTY. Preserve real I/O failures and avoid listing every
-            # plugin directory on mounts that return the normal errno.
+            # prefix. Recheck for a concurrent write before treating that as
+            # ENOTEMPTY so real I/O errors still propagate.
             if error.errno == errno.EIO and error.filename == os.fspath(output_dir):
                 with os.scandir(output_dir) as entries:
                     if next(entries, None) is not None:
