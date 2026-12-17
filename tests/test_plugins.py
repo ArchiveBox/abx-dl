@@ -53,6 +53,7 @@ def test_runtime_catalogs_include_disabled_plugins_and_separate_server_tools() -
     downloader = PluginCatalog.discover(runtime="abx-dl")
     archivebox = PluginCatalog.discover(runtime="archivebox")
     assert {"opendataloader", "opentimestamps", "tlsnotary", "claudechrome", "claudecode", "opencode"} <= set(downloader)
+    assert set(PluginCatalog.discover(runtime=" ArchiveBox ")) == set(archivebox)
     assert "search_backend_sonic" not in downloader
     assert set(downloader) | {"search_backend_sonic"} <= set(archivebox)
 

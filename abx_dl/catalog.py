@@ -71,7 +71,7 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
     hooks = plugin_dir / "hooks"
     if config_text is None and not hooks.is_dir() and not (plugin_dir / "commands").is_dir():
         # A collection template alone is a complete server plugin.
-        if (runtime or os.environ.get("ABX_RUNTIME") or "abx-dl") != "archivebox":
+        if str(runtime or os.environ.get("ABX_RUNTIME") or "abx-dl").strip().lower() != "archivebox":
             return None
         if not any(
             (plugin_dir / part).exists()
@@ -331,10 +331,10 @@ class PluginCatalog(Mapping[str, Plugin]):
             return None
         plugin = self.plugins[plugin_name]
         root = plugin.path / "commands"
-        path = root / command_name
+        path = (root / command_name).resolve()
         if not path.is_file() or not os.access(path, os.X_OK):
             return None
-        if path.resolve().parent != root.resolve() or root.resolve().parent != plugin.path.resolve():
+        if path.parent != root.resolve() or root.resolve().parent != plugin.path.resolve():
             return None
         return PluginCommand(name=command_name, plugin_name=plugin_name, path=path)
 
