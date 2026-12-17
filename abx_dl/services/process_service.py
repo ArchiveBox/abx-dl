@@ -43,7 +43,7 @@ from ..events import (
 )
 from ..execution import plugin_process_env
 from ..models import Process, now_iso, write_jsonl
-from ..output_files import scan_output_files
+from ..output_files import iter_output_paths, scan_output_files
 from ..process_utils import (
     GRACEFUL_SHUTDOWN_TIMEOUT,
     graceful_kill_by_pid_file,
@@ -827,7 +827,7 @@ class ProcessService(BaseService):
                 # failures; they must not prevent later plugins from running.
                 await asyncio.to_thread(lambda: plugin_output_dir.is_dir() or plugin_output_dir.mkdir(parents=True, exist_ok=True))
                 # Completion without a hook result inventories only new files.
-                files_before = await asyncio.to_thread(lambda: set(plugin_output_dir.rglob("*")))
+                files_before = await asyncio.to_thread(lambda: set(iter_output_paths(plugin_output_dir)))
                 await asyncio.to_thread(runtime_dir.mkdir, parents=True, exist_ok=True)
                 reader_stack = ExitStack()
                 spawn_stack, out_fh, err_fh, stdout_reader, stderr_reader = await asyncio.to_thread(
@@ -1154,7 +1154,7 @@ class ProcessService(BaseService):
             if stdout_state.memory_error:
                 stderr += "\n" + stdout_state.memory_error + "\n"
 
-            files_after = await asyncio.to_thread(lambda: set(plugin_output_dir.rglob("*")))
+            files_after = await asyncio.to_thread(lambda: set(iter_output_paths(plugin_output_dir)))
             new_files = await asyncio.to_thread(
                 scan_output_files,
                 plugin_output_dir,

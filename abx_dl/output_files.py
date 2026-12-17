@@ -184,6 +184,37 @@ def output_file_from_path(file_path: Path, *, relative_to: Path, size: int | Non
     )
 
 
+def _list_output_dir(directory: Path) -> tuple[list[Path], list[Path]]:
+    paths, children = [], []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                paths.append(path)
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        children.append(path)
+                except OSError:
+                    continue
+    except OSError:
+        # Match Path.rglob when the running hook removes a directory mid-scan.
+        pass
+    return paths, children
+
+
+def iter_output_paths(output_dir: Path) -> Iterable[Path]:
+    # A FUSE directory listing may need a full object-store round trip. Overlap
+    # independent siblings within the existing metadata pool, never per hook.
+    pending = [output_dir]
+    while pending:
+        batch = pending[-8:]
+        del pending[-8:]
+        results = map(_list_output_dir, batch) if len(batch) == 1 else _OUTPUT_READS.map(_list_output_dir, batch)
+        for paths, children in results:
+            pending.extend(children)
+            yield from paths
+
+
 def _output_metadata(path: Path) -> tuple[Path, os.stat_result | None, Path | None]:
     try:
         metadata = path.lstat()
@@ -231,7 +262,7 @@ def scan_output_files(
     except OSError:
         containment_root = containment_root or output_dir
 
-    paths = output_dir.rglob("*") if file_paths is None else file_paths
+    paths = iter_output_paths(output_dir) if file_paths is None else file_paths
     output_files = []
     for file_path, stat_result, resolved in _read_output_metadata(paths):
         if stat_result is None:

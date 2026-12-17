@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from abx_dl.catalog import PluginCatalog
-from abx_dl.output_files import OutputManifest, remove_empty_output_dirs, scan_output_files
+from abx_dl.output_files import OutputManifest, iter_output_paths, remove_empty_output_dirs, scan_output_files
 
 
 def test_scan_output_files_inventories_only_explicit_sibling_output(tmp_path: Path) -> None:
@@ -153,6 +153,20 @@ def test_scan_output_files_resolves_internal_link_once(tmp_path: Path) -> None:
     assert [file.path for file in files] == ["index.html"]
     assert (tmp_path / "alias").resolve() == target.resolve()
     assert sum(entry.callcount for entry in profile.getstats() if isinstance(entry.code, str) and ".readlink>" in entry.code) == 1
+
+
+def test_iter_output_paths_matches_recursive_inventory_without_following_links(tmp_path: Path) -> None:
+    root = tmp_path / "responses"
+    for i in range(21):
+        path = root / str(i) / ".nested"
+        path.mkdir(parents=True)
+        (path / "body").write_bytes(b"page")
+        (path / "root").symlink_to(root, target_is_directory=True)
+    (root / "empty").mkdir()
+    (root / "broken").symlink_to("missing")
+    paths = list(iter_output_paths(root))
+    assert len(paths) == len(set(paths))
+    assert set(paths) == set(root.rglob("*"))
 
 
 def test_scan_output_files_large_response_tree(tmp_path: Path) -> None:
