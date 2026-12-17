@@ -9,6 +9,8 @@ import stat
 from pathlib import Path
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from itertools import batched
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,6 +24,10 @@ OUTPUT_FILE_METADATA_SUFFIXES = (".stdout.log", ".stderr.log", ".log", ".pid", "
 
 EXECUTABLE_BITS = 0o111
 BROKEN_SYMLINK_SUFFIX = ".broken-symlink.txt"
+
+# A remote mount may fetch one object per link. Share a fixed budget across
+# concurrent snapshots rather than multiplying the request count per hook.
+_OUTPUT_READS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="abx-output")
 
 
 def remove_empty_output_dirs(output_dirs: Iterable[Path]) -> None:
@@ -178,6 +184,30 @@ def output_file_from_path(file_path: Path, *, relative_to: Path, size: int | Non
     )
 
 
+def _output_metadata(path: Path) -> tuple[Path, os.stat_result | None, Path | None]:
+    try:
+        metadata = path.lstat()
+    except OSError:
+        return path, None, None
+    resolved = None
+    if stat.S_ISLNK(metadata.st_mode):
+        try:
+            resolved = path.resolve(strict=False)
+        except OSError:
+            pass
+    return path, metadata, resolved
+
+
+def _read_output_metadata(paths: Iterable[Path]) -> Iterable[tuple[Path, os.stat_result | None, Path | None]]:
+    # Bound prefetch even for a huge response tree. Keep small receipts on
+    # the calling thread and perform all mutations in the original order.
+    for batch in batched(paths, 32):
+        if len(batch) < 8:
+            yield from map(_output_metadata, batch)
+        else:
+            yield from _OUTPUT_READS.map(_output_metadata, batch)
+
+
 def scan_output_files(
     output_dir: Path,
     file_paths: Iterable[Path] | None = None,
@@ -203,17 +233,16 @@ def scan_output_files(
 
     paths = output_dir.rglob("*") if file_paths is None else file_paths
     output_files = []
-    for file_path in paths:
-        try:
-            stat_result = file_path.lstat()
-        except OSError:
+    for file_path, stat_result, resolved in _read_output_metadata(paths):
+        if stat_result is None:
             continue
         linked = stat.S_ISLNK(stat_result.st_mode)
         if linked:
             # Only the embedding host can vouch for retained files outside
             # this snapshot. Never traverse directory links or chmod a target.
             if not shared_file or file_path.parent != output_dir or not shared_file(file_path):
-                _neutralize_escaping_symlink(file_path, containment_root)
+                if resolved is not None and not resolved.is_relative_to(containment_root):
+                    _neutralize_escaping_symlink(file_path)
                 continue
             try:
                 stat_result = file_path.stat()
@@ -264,7 +293,7 @@ def scan_output_files(
     return output_files
 
 
-def _neutralize_escaping_symlink(link_path: Path, containment_root: Path) -> None:
+def _neutralize_escaping_symlink(link_path: Path) -> None:
     """Replace a symlink whose target escapes containment_root with a text record.
 
     Symlinks that resolve inside containment_root are left alone. Escaping links
@@ -276,13 +305,6 @@ def _neutralize_escaping_symlink(link_path: Path, containment_root: Path) -> Non
         target = os.readlink(link_path)
     except OSError:
         return
-    try:
-        resolved = link_path.resolve(strict=False)
-    except OSError:
-        return
-    if resolved == containment_root or resolved.is_relative_to(containment_root):
-        return
-
     record_path = link_path.with_name(link_path.name + BROKEN_SYMLINK_SUFFIX)
     try:
         link_path.unlink()
