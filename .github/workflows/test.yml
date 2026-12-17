@@ -121,12 +121,11 @@ jobs:
         shell: bash
         env:
           REUSE_TOOLS: ${{ strategy.job-index != 0 && runner.environment == 'self-hosted' }}
-          CI_PYTHON: ${{ steps.python.outputs.python-version }}
         run: |
-          # Keep validated binaries outside checkout and runner temp cleanup.
-          # Only the hosted cache needs a download key.
+          # A runner runs one job at a time. Reuse validated Chrome and Node
+          # installs across Python versions while uv keeps separate environments.
           if [[ "$REUSE_TOOLS" == true ]]; then
-            echo "ABXPKG_LIB_DIR=${RUNNER_TOOL_CACHE:?}/abxpkg/$GITHUB_REPOSITORY/$RUNNER_NAME/$CI_PYTHON" >> "$GITHUB_ENV"
+            echo "ABXPKG_LIB_DIR=${RUNNER_TOOL_CACHE:?}/abxpkg/$GITHUB_REPOSITORY/$RUNNER_NAME" >> "$GITHUB_ENV"
             exit 0
           fi
           # A cancelled job may have left a partial install in runner temp.

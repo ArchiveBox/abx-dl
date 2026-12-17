@@ -353,9 +353,17 @@ def _process_status(exit_code: int) -> ProcessStatus:
 
 
 def _preserve_process_logs(output_dir: Path, *log_files: Path) -> None:
-    for log_file in log_files:
-        if log_file.exists():
-            shutil.move(str(log_file), str(output_dir / log_file.name))
+    try:
+        # An object-store mount can forget an empty plugin directory while
+        # the hook runs. Never recreate a deleted snapshot or its parents.
+        output_dir.mkdir(exist_ok=True)
+        for log_file in log_files:
+            if log_file.exists():
+                shutil.move(str(log_file), str(output_dir / log_file.name))
+    except OSError:
+        # The process has already exited. Keep unmoved logs locally and let
+        # ProcessCompletedEvent release cleanup and record the real exit code.
+        logging.getLogger(__name__).exception("Could not archive process logs in %s, retaining local logs %s", output_dir, log_files)
 
 
 def _process_command(event: ProcessEvent) -> list[str]:

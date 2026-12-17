@@ -140,6 +140,44 @@ def test_scan_output_files_leaves_internal_symlinks_alone(tmp_path: Path) -> Non
     assert not (tmp_path / "alias.broken-symlink").exists()
 
 
+def test_scan_output_files_resolves_internal_link_once(tmp_path: Path) -> None:
+    tmp_path = tmp_path.resolve()
+    target = tmp_path / "index.html"
+    target.write_text("page")
+    (tmp_path / "alias").symlink_to(target.name)
+    # Each readlink on a remote archive can fetch a separate object. Resolve
+    # the link once and only retrieve the raw target for a forensic record.
+    profile = cProfile.Profile()
+    with profile:
+        files = scan_output_files(tmp_path)
+    assert [file.path for file in files] == ["index.html"]
+    assert (tmp_path / "alias").resolve() == target.resolve()
+    assert sum(entry.callcount for entry in profile.getstats() if isinstance(entry.code, str) and ".readlink>" in entry.code) == 1
+
+
+def test_scan_output_files_large_response_tree(tmp_path: Path) -> None:
+    root = tmp_path / "responses"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"private")
+    outside.chmod(0o755)
+    for i in range(70):
+        path = root / f"{i:03}.html"
+        path.write_bytes(b"page")
+        path.chmod(0o755)
+        (root / f"{i:03}.alias").symlink_to(path.name)
+    escape = root / "escape"
+    escape.symlink_to("../outside")
+    paths = sorted(root.iterdir(), reverse=True)
+    files = scan_output_files(root, iter([*paths, root / "missing"]))
+    assert [(file.path, file.size) for file in files] == [(f"{i:03}.html", 4) for i in range(70)]
+    assert all(not (root / file.path).stat().st_mode & 0o111 for file in files)
+    assert all((root / f"{i:03}.alias").is_symlink() for i in range(70))
+    assert not escape.is_symlink()
+    assert (root / "escape.broken-symlink.txt").read_text() == "../outside\n"
+    assert outside.stat().st_mode & 0o111
+
+
 def test_scan_output_files_allows_symlinks_within_snapshot(tmp_path: Path) -> None:
     snap_dir = tmp_path / "snap"
     plugin_dir = snap_dir / "readability"

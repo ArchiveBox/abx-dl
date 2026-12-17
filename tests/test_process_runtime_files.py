@@ -11,6 +11,35 @@ from abx_dl.execution import execute_hook
 from abx_dl.orchestrator import create_bus
 
 
+def test_missing_plugin_directory_does_not_lose_process_completion(tmp_path: Path):
+    hook = PluginCatalog.discover()["parse_txt_urls"].filter_hooks("Snapshot")[0]
+    output = tmp_path / "archive" / hook.plugin_name
+    bus = create_bus(total_timeout=30, name=f"missing_directory_{tmp_path.name}")
+    started = []
+
+    async def remove_directory(event: ProcessStartedEvent):
+        # An object-store mount can forget an empty prefix between spawn and exit.
+        output.rmdir()
+        started.append(event)
+
+    bus.on(ProcessStartedEvent, remove_directory)
+    completed = asyncio.run(
+        execute_hook(
+            hook,
+            output_dir=output,
+            env={**os.environ, "TMP_DIR": str(tmp_path / "tmp"), "SNAP_DIR": str(output.parent)},
+            arguments={"url": (tmp_path / "missing.txt").as_uri()},
+            bus=bus,
+        ),
+    )
+    assert len(started) == 1
+    assert completed.pid == started[0].pid
+    assert completed.exit_code != 0
+    assert completed.status == "failed"
+    assert (output / started[0].stdout_file.name).read_text() == completed.stdout
+    assert (output / started[0].stderr_file.name).read_text() == completed.stderr
+
+
 @pytest.mark.parametrize("missing_input", [False, True])
 def test_hook_control_files_use_local_tmp_and_preserve_failed_logs(tmp_path: Path, missing_input: bool):
     hook = PluginCatalog.discover()["parse_txt_urls"].filter_hooks("Snapshot")[0]
