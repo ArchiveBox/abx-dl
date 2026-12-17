@@ -92,9 +92,9 @@ grep -q '"plugin": "readability".*"status": "succeeded"' index.jsonl
 `abx-dl` uses the **[Plugin Library](https://plugins.archivebox.io/)** (shared with [ArchiveBox](https://github.com/ArchiveBox/ArchiveBox)) to run a collection of downloading and scraping tools.
 
 Plugins are loaded from the installed [`abx-plugins`](https://pypi.org/project/abx-plugins/) package (or from `ABX_PLUGINS_DIR` if you override it) and execute in distinct phases:
-1. **Install phase** runner reads plugins `config.json`: `required_binaries` and emits `BinaryRequestEvent`s for `abxpkg.binary_service.BinaryService`, which resolves or installs binaries using built-in providers such as env, pip, npm, brew, apt, cargo, and browser-specific providers. `abxpkg` owns the persistent binary cache; `abx-dl` only projects resolved paths into the current run's in-memory config.
-2. **CrawlSetup hooks** (`on_CrawlSetup__*`) launch/configure expensive crawl-scoped processes like chrome, or trigger side effects. background hooks use their first stdout line as the readiness boundary and emit no stdout JSONL records.
-3. **Snapshot hooks** (`on_Snapshot__*`) run per URL to extract content. background hooks use their first stdout line as the readiness boundary; JSONL records after that are `ArchiveResult`, `Snapshot`, and `Tag`.
+1. **Install phase** runner reads plugins `config.json`: `binaries` and emits `BinaryRequestEvent`s for `abxpkg.binary_service.BinaryService`, which resolves or installs binaries using built-in providers such as env, pip, npm, brew, apt, cargo, and browser-specific providers. `abxpkg` owns the persistent binary cache; `abx-dl` only projects resolved paths into the current run's in-memory config.
+2. **CrawlSetup hooks** (`hooks/on_CrawlSetup__*`) launch/configure expensive crawl-scoped processes like chrome, or trigger side effects. background hooks use their first stdout line as the readiness boundary and emit no stdout JSONL records.
+3. **Snapshot hooks** (`hooks/on_Snapshot__*`) run per URL to extract content. background hooks use their first stdout line as the readiness boundary; JSONL records after that are `ArchiveResult`, `Snapshot`, and `Tag`.
 
 Applications embedding the runtime use the same framework-free interfaces as
 the CLI: `PluginCatalog` for inventory, `PluginConfigResolver` for config,
@@ -374,7 +374,7 @@ abx-dl config --set TIMEOUT=120           # Set a config value persistently
 Many plugins require external binaries (e.g., `wget`, `chrome`, `yt-dlp`, `single-file`).
 
 By default, `abx-dl` lazily installs missing dependencies as needed when you download a URL.
-Use `--no-install` to skip plugins with missing dependencies instead. `install` runs only the pre-run dependency pipeline (`required_binaries` → `BinaryRequestEvent` → `BinaryEvent`) without starting crawl setup or snapshot extraction:
+Use `--no-install` to skip plugins with missing dependencies instead. `install` runs only the pre-run dependency pipeline (`binaries` → `BinaryRequestEvent` → `BinaryEvent`) without starting crawl setup or snapshot extraction:
 
 <!--
 ```bash
@@ -401,16 +401,16 @@ During capture, a dependency failure leaves that plugin's real hook to report it
 
 The normal runtime flow after dependency preflight is:
 - `CrawlEvent` (internal lifecycle root)
-- `CrawlSetupEvent` → plugin `on_CrawlSetup__*` hooks
+- `CrawlSetupEvent` → plugin `hooks/on_CrawlSetup__*` hooks
 - `CrawlStartEvent` → `SnapshotEvent`
-- `SnapshotEvent` → plugin `on_Snapshot__*` hooks
+- `SnapshotEvent` → plugin `hooks/on_Snapshot__*` hooks
 - `SnapshotCleanupEvent` / `CrawlCleanupEvent`
 
 Hook output contract:
 - `EXTRA_CONTEXT` is opaque correlation data reflected into output records only. Hooks must never inspect it. Snapshot hooks receive `--url`, `--snapshot-id`, and `--depth` as explicit arguments; archived titles/tags stay in filesystem data. Embedders provide `download(snapshot=Snapshot(...))` for an existing snapshot, not identity or depth hidden in configuration.
-- binary preflight is driven by plugin `required_binaries` and handled by `abxpkg`, not by plugin hooks
-- `on_CrawlSetup__*` background hooks emit a first stdout readiness line, but no stdout JSONL records
-- `on_Snapshot__*` background hooks emit a first stdout readiness line; hook JSONL records after that are only `ArchiveResult`, `Snapshot`, and `Tag`
+- binary preflight is driven by plugin `binaries` and handled by `abxpkg`, not by plugin hooks
+- `hooks/on_CrawlSetup__*` background hooks emit a first stdout readiness line, but no stdout JSONL records
+- `hooks/on_Snapshot__*` background hooks emit a first stdout readiness line; hook JSONL records after that are only `ArchiveResult`, `Snapshot`, and `Tag`
 - the TUI and services consume structured events derived from those hook records
 
 Dependencies are installed to `<user-config>/abx/lib/{arch}/` using the appropriate package manager:

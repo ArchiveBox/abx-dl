@@ -67,7 +67,7 @@ def test_search_streams_and_reaps_ripgrep(tmp_path, finish, timeout, termination
         name="search",
         plugin_name="test",
         path=Path(xargs),
-        args=[rg, "--line-buffered", "--no-mmap", "--text", "--files-with-matches", "-e", query],
+        args=(rg, "--line-buffered", "--no-mmap", "--text", "--files-with-matches", "-e", query),
     )
     stop = threading.Event()
     iterator = iter_plugin_command(

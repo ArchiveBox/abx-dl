@@ -71,7 +71,7 @@ class InstallEvent(BaseEvent):
     """Root pre-run phase for required binary resolution.
 
     Emitted by the orchestrator before CrawlEvent. BinaryService handles it by
-    reading enabled plugins' ``config.json > required_binaries`` declarations.
+    reading enabled plugins' ``config.json > binaries`` declarations.
     """
 
     url: str

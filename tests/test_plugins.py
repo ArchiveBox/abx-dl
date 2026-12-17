@@ -21,7 +21,7 @@ from abx_dl.catalog import PluginCatalog
 from abx_dl.models import ArchiveResult, PluginEnv, Process, Snapshot, Tag
 
 catalog = PluginCatalog.discover(runtime="archivebox")
-assert catalog["chrome"].config.required_binaries
+assert catalog["chrome"].config.binaries
 assert catalog.hooks("Snapshot", names=["title"])
 for model, valid, invalid in (
     (PluginEnv, {"TIMEOUT": "30"}, {"TIMEOUT": "invalid"}),
@@ -70,7 +70,7 @@ def test_discover_plugins_marks_papersdl_as_background() -> None:
     papersdl_hook = next(hook for hook in papersdl_hooks if "Snapshot" in hook.name and hook.order == 54)
 
     assert papersdl_hook.is_background is True
-    assert papersdl_hook.path.parent == plugins["papersdl"].path
+    assert papersdl_hook.path.parent == plugins["papersdl"].path / "hooks"
     assert "papersdl" in papersdl_hook.path.name
 
 
@@ -80,14 +80,15 @@ def test_discover_plugins_extension_plugins_declare_required_binaries() -> None:
     expected = ["ublock", "istilldontcareaboutcookies", "singlefile", "twocaptcha", "claudechrome"]
 
     for plugin_name in expected:
-        assert plugins[plugin_name].config.required_binaries
+        assert plugins[plugin_name].config.binaries
 
 
 def test_discover_plugins_extends_packaged_plugins_with_runtime_plugin_dir(tmp_path: Path) -> None:
     plugin_dir = tmp_path / "runtime_only"
     plugin_dir.mkdir()
     title_hook = PluginCatalog.discover()["title"].hooks[0]
-    hook = plugin_dir / title_hook.path.name
+    (plugin_dir / "hooks").mkdir()
+    hook = plugin_dir / "hooks" / title_hook.path.name
     shutil.copy2(title_hook.path, hook)
 
     env = os.environ.copy()
@@ -120,6 +121,8 @@ def test_catalog_keeps_executable_hook_symlinks_and_ignores_other_entries(tmp_pa
     title_hook = PluginCatalog.discover()["title"].hooks[0]
     plugin_dir = tmp_path / "title"
     plugin_dir.mkdir()
+    plugin_dir = plugin_dir / "hooks"
+    plugin_dir.mkdir()
     linked_hook = plugin_dir / title_hook.path.name
     linked_hook.symlink_to(title_hook.path)
     nonexecutable = plugin_dir / "on_Snapshot__80_title.py"
@@ -143,7 +146,7 @@ def test_plugin_catalog_exposes_complete_metadata_and_sorted_hooks() -> None:
     assert {plugin.name for plugin, _hook in hooks} == {"chrome", "title", "wget"}
 
 
-def test_plugin_catalog_exposes_manifest_declared_commands() -> None:
+def test_plugin_catalog_exposes_command_executables() -> None:
     catalog = PluginCatalog.discover(runtime="archivebox")
 
     search = catalog.command("search_backend_sqlite", "search")
@@ -151,10 +154,37 @@ def test_plugin_catalog_exposes_manifest_declared_commands() -> None:
 
     assert search is not None
     assert flush is not None
-    assert search.path.name == "search.py"
-    assert search.args == ["search"]
-    assert flush.path == search.path
-    assert flush.args == ["flush"]
+    directory = catalog["search_backend_sqlite"].path / "commands"
+    assert search.path == directory / "search"
+    assert flush.path == directory / "flush"
+    assert os.access(search.path, os.X_OK) and os.access(flush.path, os.X_OK)
+    assert "commands" not in catalog["search_backend_sqlite"].manifest
+
+
+def test_only_conventional_directories_supply_executables(tmp_path: Path) -> None:
+    catalog = PluginCatalog.discover(runtime="archivebox")
+    source = catalog["search_backend_sqlite"]
+    root = tmp_path / source.name
+    root.mkdir()
+    command = source.path / "commands/search"
+    hook = catalog["title"].hooks[0].path
+    shutil.copy2(command, root / command.name)
+    shutil.copy2(hook, root / hook.name)
+    (root / "config.json").write_text(json.dumps({**source.manifest, "commands": {"search": ["search"]}}))
+    installed = PluginCatalog.discover(plugins_dir=tmp_path, runtime="archivebox")
+    assert not installed[source.name].hooks
+    assert installed.command(source.name, "search") is None
+
+    (root / "hooks").mkdir()
+    (root / "commands").mkdir()
+    (root / command.name).rename(root / "commands/search")
+    (root / hook.name).rename(root / "hooks" / hook.name)
+    (root / "config.json").unlink()
+    installed = PluginCatalog.discover(plugins_dir=tmp_path, runtime="archivebox")
+    assert [item.path for item in installed[source.name].hooks] == [root / "hooks" / hook.name]
+    search = installed.command(source.name, "search")
+    assert search is not None
+    assert search.path == root / "commands/search"
 
 
 def test_plugin_command_discovery_requires_unambiguous_provider() -> None:
@@ -176,8 +206,11 @@ def test_plugin_catalog_rejects_command_paths_outside_plugin(tmp_path: Path) -> 
         '{"commands":{"escape":["../outside.py"]},"properties":{}}',
     )
     (tmp_path / "outside.py").write_text("#!/bin/sh\n")
+    (plugin_dir / "commands").mkdir()
+    (plugin_dir / "commands/escape").symlink_to(PluginCatalog.discover()["title"].hooks[0].path)
     catalog = PluginCatalog.discover(plugins_dir=tmp_path)
 
+    assert catalog.command("example", "../config.json") is None
     assert catalog.command("example", "escape") is None
 
 
@@ -302,14 +335,14 @@ def test_filter_plugins_prunes_plugins_with_disabled_required_plugins() -> None:
 def test_filter_plugins_uses_only_selected_fallback_for_disabled_dependency(tmp_path: Path) -> None:
     plugins = PluginCatalog.discover(runtime="archivebox")
     consumers = ["defuddle", "mercury", "readability"]
-    # Exercise the next plugin release's additive metadata on the actual
-    # currently pinned manifests and hooks, without requiring a bumped pin.
+    # Exercise explicit fallback selection on real extractors, even when the
+    # installed versions can also read saved HTML without a live DOM hook.
     for name in consumers:
         destination = tmp_path / name
         shutil.copytree(plugins[name].path, destination)
         config_path = destination / "config.json"
         manifest = json.loads(config_path.read_text())
-        assert manifest["required_plugins"] == ["dom"]
+        manifest["required_plugins"] = ["dom"]
         manifest["required_plugin_fallbacks"] = {"dom": "archivewebpage"}
         config_path.write_text(json.dumps(manifest))
     plugins = PluginCatalog.discover(extra_plugin_dirs=[tmp_path], runtime="archivebox")
@@ -347,7 +380,7 @@ def test_required_binary_requests_preserve_user_binary_overrides_and_ignore_stal
 
     requests = get_required_binary_requests(
         plugin,
-        plugin.config.required_binaries,
+        plugin.config.binaries,
         overrides={**get_initial_env(), "YTDLP_BINARY": "/custom/tools/yt-dlp"},
         derived_overrides={
             "YTDLP_BINARY": "/does/not/exist/yt-dlp",
@@ -380,7 +413,7 @@ def test_required_binary_requests_keep_managed_aliases_version_resolvable(tmp_pa
     def request_name(path: Path) -> str:
         requests = get_required_binary_requests(
             plugin,
-            plugin.config.required_binaries,
+            plugin.config.binaries,
             overrides={**get_initial_env(), "ABXPKG_LIB_DIR": str(lib_dir), "NODE_BINARY": str(path)},
         )
         return str(next(request["name"] for request in requests if request.get("min_version") == "24.0.0"))

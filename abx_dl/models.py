@@ -72,7 +72,7 @@ class Hook(BaseModel):
     name: str  # e.g. on_Snapshot__24_chrome_navigate.js
     event: str  # e.g. SnapshotEvent
     plugin_name: str  # e.g. chrome
-    path: Path  # e.g. /path/to/plugins/chrome/on_Snapshot__24_chrome_navigate.js
+    path: Path  # e.g. /path/to/plugins/chrome/hooks/on_Snapshot__24_chrome_navigate.js
     order: int  # Execution order parsed from filename, defaults to 0 when omitted
     is_background: bool  # whether hook file has .bg or not in the name
 
@@ -90,18 +90,18 @@ class Hook(BaseModel):
 
 
 class PluginCommand(BaseModel):
-    """A manifest-declared executable command owned by one plugin."""
+    """An executable command owned by one plugin."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str
     plugin_name: str
     path: Path
-    args: list[str] = Field(default_factory=list)
+    args: tuple[str, ...] = ()
 
 
 class RequiredBinary(BaseModel):
-    """A single required binary definition from plugins/<pluginname>/config.json > required_binaries[]"""
+    """A single required binary definition from plugins/<pluginname>/config.json > binaries[]"""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="allow")
 
@@ -138,7 +138,7 @@ class PluginConfig(BaseModel):
     output_mimetypes: list[str] = Field(default_factory=list)  # e.g. ['text/html', 'video/']
     output_str_type: Literal["path", "text"] = "path"
     properties: dict[str, dict[str, Any]] = Field(default_factory=dict)  # JSONSchema format describing plugin config
-    required_binaries: list[RequiredBinary] = Field(default_factory=list)  # e.g. [{'name': 'wget', 'binproviders': 'env,brew,apt'}]
+    binaries: list[RequiredBinary] = Field(default_factory=list)  # e.g. [{'name': 'wget', 'binproviders': 'env,brew,apt'}]
     required_plugins: list[str] = Field(default_factory=list)  # e.g. ['chrome', 'pdf']
     required_plugin_fallbacks: dict[str, str] = Field(default_factory=dict)
     wait_for_background_cleanup: bool = False
@@ -149,8 +149,6 @@ class PluginConfig(BaseModel):
     category: str = ""
     display_order: int = 1000
     hidden: bool = False
-    commands: dict[str, list[str]] = Field(default_factory=dict)
-    app_module: str = ""
     search_order: int = 1000
     search_fallback: bool = False
     search_scan: bool = False

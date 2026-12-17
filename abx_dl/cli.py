@@ -504,7 +504,7 @@ def _count_install_requests(catalog: PluginCatalog) -> int:
             continue
         for record in get_required_binary_requests(
             plugin,
-            plugin.config.required_binaries,
+            plugin.config.binaries,
             overrides=initial_user_env,
             derived_overrides=initial_derived_env,
             run_output_dir=Path.cwd(),
@@ -1994,7 +1994,7 @@ def plugins(ctx, plugin_names: tuple[str, ...], do_install: bool, dry_run: bool,
         for plugin in selected.values():
             for hydrated_spec in get_required_binary_requests(
                 plugin,
-                plugin.config.required_binaries,
+                plugin.config.binaries,
                 overrides=initial_user_env,
                 derived_overrides=initial_derived_env,
                 run_output_dir=Path.cwd(),
@@ -2029,10 +2029,10 @@ def plugins(ctx, plugin_names: tuple[str, ...], do_install: bool, dry_run: bool,
                 plugin_enabled = name in enabled_plugin_set
                 row_style = "" if plugin_enabled else "dim"
 
-                if plugin.config.required_binaries:
+                if plugin.config.binaries:
                     for hydrated_spec in get_required_binary_requests(
                         plugin,
-                        plugin.config.required_binaries,
+                        plugin.config.binaries,
                         overrides=initial_user_env,
                         derived_overrides=initial_derived_env,
                         run_output_dir=Path.cwd(),
