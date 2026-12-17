@@ -19,6 +19,10 @@ from abx_dl.services.binary_service import build_plugin_process_env
 from platformdirs import user_config_path
 
 
+# Save the runner's real home before the per-test fixture isolates HOME.
+_RUNNER_LIB = Path.home() / ".cache" / "abxpkg"
+
+
 def assemble_env(*, overrides: dict[str, Any] | None = None, run_output_dir: Path) -> dict[str, str]:
     config = GlobalConfig(**(overrides or {})).model_dump(mode="json")
     return PluginEnv.from_config(config, run_output_dir=run_output_dir).to_env()
@@ -73,8 +77,8 @@ def test_isolated_config_shares_managed_binaries_but_isolates_mutable_state(
 
     assert Path(os.environ["ABXPKG_LIB_DIR"]) == session_lib_dir
     # Both xdist workers must see the browser installed by the CI preflight.
-    if (tools := os.environ.get("RUNNER_TOOL_CACHE")) and session_lib_dir.is_relative_to(Path(tools) / "abxpkg"):
-        assert session_lib_dir == Path(tools) / "abxpkg" / os.environ["GITHUB_REPOSITORY"] / os.environ["RUNNER_NAME"]
+    if os.environ.get("GITHUB_ACTIONS") and session_lib_dir.is_relative_to(_RUNNER_LIB):
+        assert session_lib_dir == _RUNNER_LIB / os.environ["GITHUB_REPOSITORY"] / os.environ["RUNNER_NAME"]
     assert not session_lib_dir.is_relative_to(home)
     assert not session_lib_dir.is_relative_to(tmp_path)
     assert home.parent == tmp_path.parent == tmp_path_factory.getbasetemp()

@@ -86,8 +86,7 @@ def isolated_config(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory):
     lib_dir = Path(provided_abxpkg_lib_dir) if provided_abxpkg_lib_dir else tmp_path_factory.getbasetemp() / "abxpkg-lib"
     # The persistent CI library already contains the preflight installs.
     # abxpkg locks installs across processes. Keep cold installs per worker.
-    tools = os.environ.get("RUNNER_TOOL_CACHE")
-    persistent = tools and lib_dir.is_relative_to(Path(tools) / "abxpkg")
+    persistent = lib_dir.is_relative_to(Path(original_env["HOME"]) / ".cache" / "abxpkg") if "HOME" in original_env else False
     if (worker := os.environ.get("PYTEST_XDIST_WORKER")) and not persistent:
         lib_dir /= worker
     lib_dir.mkdir(parents=True, exist_ok=True)

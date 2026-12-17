@@ -122,10 +122,11 @@ jobs:
         env:
           REUSE_TOOLS: ${{ strategy.job-index != 0 && runner.environment == 'self-hosted' }}
         run: |
-          # A runner runs one job at a time. Reuse validated Chrome and Node
-          # installs across Python versions while uv keeps separate environments.
+          # Chrome needs the system libraries installed alongside it. The mounted
+          # tool cache survives container replacement, but those libraries do not.
+          # Reuse browser installs across jobs only within this runner container.
           if [[ "$REUSE_TOOLS" == true ]]; then
-            echo "ABXPKG_LIB_DIR=${RUNNER_TOOL_CACHE:?}/abxpkg/$GITHUB_REPOSITORY/$RUNNER_NAME" >> "$GITHUB_ENV"
+            echo "ABXPKG_LIB_DIR=$HOME/.cache/abxpkg/$GITHUB_REPOSITORY/$RUNNER_NAME" >> "$GITHUB_ENV"
             exit 0
           fi
           # A cancelled job may have left a partial install in runner temp.
