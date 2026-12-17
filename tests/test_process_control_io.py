@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import sys
 import threading
 
 import pytest
@@ -11,6 +12,7 @@ from abxbus import EventBus
 from abx_dl.catalog import PluginCatalog
 from abx_dl.events import CrawlAbortEvent, CrawlPauseEvent, CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent, ProcessStdoutEvent
 from abx_dl.execution import execute_hook
+from abx_dl.models import write_jsonl
 from abx_dl.orchestrator import create_bus
 from abx_dl.services.base import wait_for_crawl_resume
 
@@ -186,9 +188,15 @@ def test_local_hook_output_is_not_queued_behind_archive_writes(tmp_path: Path):
             async with asyncio.timeout(10):
                 while not all((path.parent / hook.plugin_name / "urls.jsonl").is_file() for path in indexes):
                     await asyncio.sleep(0.01)
+                # urls.jsonl precedes hook exit and output collection. Wait for
+                # each worker to reach its real FIFO append before probing the
+                # pool. No writer can finish until we start the readers below.
+                while not set(indexes).issubset(
+                    frame.f_locals["path"] for frame in sys._current_frames().values() if frame.f_code is write_jsonl.__code__
+                ):
+                    await asyncio.sleep(0.01)
             # This independent local task can only queue once all archival
             # appends occupy the pool. It is an observation, not the workload.
-            await asyncio.sleep(0.2)
             probe = asyncio.create_task(asyncio.to_thread(lambda: None))
             await asyncio.sleep(0.2)
             assert not probe.done(), "The real archive writes did not occupy the executor"

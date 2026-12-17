@@ -247,9 +247,7 @@ def test_install_event_does_not_feed_derived_binary_paths_back_into_requests(tmp
 
 def test_install_event_preserves_binary_overrides_and_plugin_context(tmp_path: Path) -> None:
     plugins = PluginCatalog.discover()
-    plugin = plugins["chrome"]
-    ytdlp_plugin = plugins["ytdlp"]
-    opendataloader_plugin = plugins["opendataloader"]
+    selected = {name: plugins[name] for name in ("chrome", "ytdlp", "opendataloader", "archivewebpage")}
     snapshot = Snapshot(url="")
     run_dir = tmp_path / "run"
     managed_lib_dir = tmp_path / "lib"
@@ -261,9 +259,9 @@ def test_install_event_preserves_binary_overrides_and_plugin_context(tmp_path: P
         )
         PluginBinariesService(
             bus,
-            catalog=PluginCatalog({"chrome": plugin, "ytdlp": ytdlp_plugin, "opendataloader": opendataloader_plugin}),
+            catalog=PluginCatalog(selected),
             auto_install=False,
-            install_plugins=[plugin, ytdlp_plugin, opendataloader_plugin],
+            install_plugins=list(selected.values()),
             output_dir=run_dir,
             snapshot=snapshot,
         )
@@ -277,6 +275,7 @@ def test_install_event_preserves_binary_overrides_and_plugin_context(tmp_path: P
             **get_initial_env(),
             "ABXPKG_LIB_DIR": str(managed_lib_dir),
             "OPENDATALOADER_ENABLED": "true",
+            "ARCHIVEWEBPAGE_ENABLED": "true",
         }
         if no_cache:
             config["ABXPKG_NO_CACHE"] = "1"
@@ -305,17 +304,26 @@ def test_install_event_preserves_binary_overrides_and_plugin_context(tmp_path: P
     request_events = asyncio.run(collect_requests(no_cache=False))
     abxbus_request = next(event for event in request_events if event.name == "abxbus")
     assert abxbus_request.no_cache is None
+    # The uv install pin must not impose an upper bound on an existing OpenDataLoader.
     opendataloader_request = next(event for event in request_events if event.name == "opendataloader-pdf")
-    opendataloader_binary = next(binary for binary in opendataloader_plugin.config.binaries if binary.name == "{OPENDATALOADER_BINARY}")
+    opendataloader_binary = next(
+        binary for binary in selected["opendataloader"].config.binaries if binary.name == "{OPENDATALOADER_BINARY}"
+    )
     assert opendataloader_binary.min_version
-    # System installations permit newer compatible versions. The managed
-    # fallback retains its own exact install argument.
     assert opendataloader_binary.max_version is None
-    assert opendataloader_request.overrides and opendataloader_binary.overrides
-    assert opendataloader_request.overrides["uv"]["install_args"] == opendataloader_binary.overrides["uv"]["install_args"]
-    assert opendataloader_request.overrides["uv"]["install_args"][0].startswith("opendataloader-pdf==")
     assert opendataloader_request.min_version == opendataloader_binary.min_version
     assert opendataloader_request.max_version == opendataloader_binary.max_version
+    assert opendataloader_request.overrides is not None
+    assert opendataloader_binary.overrides is not None
+    assert opendataloader_request.overrides["uv"]["install_args"] == opendataloader_binary.overrides["uv"]["install_args"]
+    assert opendataloader_request.overrides["uv"]["install_args"][0].startswith("opendataloader-pdf==")
+    # The extension requires an exact version for its checksummed archive.
+    extension = next(binary for binary in selected["archivewebpage"].config.binaries if binary.name == "archivewebpage")
+    extension_request = next(event for event in request_events if event.name == "archivewebpage")
+    assert extension.min_version
+    assert extension.max_version == extension.min_version
+    assert extension_request.min_version == extension.min_version
+    assert extension_request.max_version == extension.max_version
     assert abxbus_request.binproviders == "env,pnpm"
     abxbus_version = importlib.metadata.version("abxbus")
     assert abxbus_request.min_version == abxbus_version
@@ -511,6 +519,7 @@ def test_install_event_resolves_real_plugin_override_paths(tmp_path: Path) -> No
     required_binary = next(binary for binary in plugin.config.binaries if binary.name == "feedparser")
     expected_uv_overrides = dict(required_binary.overrides["uv"])
     expected_uv_overrides["install_root"] = str(managed_lib_dir / "uv" / "packages" / "parse_rss_urls-6.0.14")
+    assert request.binproviders == "env,uv"
     assert request.overrides == {
         "env": {"library_names": ["feedparser"]},
         "uv": expected_uv_overrides,
