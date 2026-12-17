@@ -41,6 +41,7 @@ from ..events import (
     SnapshotCleanupEvent,
     SnapshotEvent,
 )
+from ..execution import plugin_process_env
 from ..models import Process, now_iso, write_jsonl
 from ..output_files import scan_output_files
 from ..process_utils import (
@@ -842,7 +843,7 @@ class ProcessService(BaseService):
                         cwd=str(plugin_output_dir),
                         stdout=out_fh,
                         stderr=err_fh,
-                        env=event.env,
+                        env=plugin_process_env(cmd[0], event.env),
                         # Give every hook its own process group so interrupts and
                         # cleanup can target the hook explicitly instead of relying
                         # on terminal-delivered SIGINT reaching the right child.

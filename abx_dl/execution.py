@@ -7,6 +7,8 @@ import codecs
 import os
 import selectors
 import signal
+import site
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +24,26 @@ from .models import Hook, PluginCommand
 if TYPE_CHECKING:
     from abxbus import EventBus
     from .events import ProcessCompletedEvent
+
+
+def plugin_process_env(path: str, env: Mapping[str, str] | None) -> dict[str, str] | None:
+    """Keep the host's extra Python package directories available to Python hooks."""
+    if not path.endswith(".py"):
+        return None if env is None else dict(env)
+
+    # Some launchers (including Nix's) add each dependency with site.addsitedir().
+    # Executing a hook via its shebang starts a new interpreter without those
+    # entries. Never export sys.path wholesale: it can include the current
+    # collection, script directory, or a virtualenv's own site-packages.
+    standard = {*site.getsitepackages(), site.getusersitepackages()}
+    child_env = dict(os.environ if env is None else env)
+    paths = child_env.get("PYTHONPATH", "").split(os.pathsep) if child_env.get("PYTHONPATH") else []
+    for entry in sys.path:
+        if entry.endswith(("/site-packages", "/dist-packages")) and os.path.isabs(entry) and entry not in standard and entry not in paths:
+            paths.append(entry)
+    if paths:
+        child_env["PYTHONPATH"] = os.pathsep.join(paths)
+    return child_env
 
 
 def build_hook_args(values: Mapping[str, Any]) -> list[str]:
@@ -69,7 +91,7 @@ def iter_plugin_command(
         proc = subprocess.Popen(
             argv,
             cwd=str(cwd or command.path.parent),
-            env=dict(env) if env is not None else None,
+            env=plugin_process_env(argv[0], env),
             stdin=input_file,
             stdout=subprocess.PIPE,
             stderr=errors,

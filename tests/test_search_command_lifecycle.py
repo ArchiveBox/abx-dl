@@ -114,3 +114,39 @@ def test_search_streams_and_reaps_ripgrep(tmp_path, finish, timeout, termination
                     child.kill()
             except psutil.NoSuchProcess:
                 pass
+
+
+def test_python_hooks_inherit_extra_site_packages_from_the_launcher(tmp_path: Path) -> None:
+    import abx_plugins
+
+    # Reproduce the split installation with the actual installed package.
+    # The child runs without site initialization so an ambient install cannot
+    # accidentally satisfy its import.
+    packages = tmp_path / "site-packages"
+    packages.mkdir()
+    (packages / "abx_plugins").symlink_to(Path(abx_plugins.__file__).parent, target_is_directory=True)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os, site, subprocess, sys
+from abx_dl.execution import plugin_process_env
+
+site.addsitedir(sys.argv[1])
+env = {"PYTHONPATH": sys.argv[2]}
+child = plugin_process_env(sys.argv[3], env)
+assert child["PYTHONPATH"].split(os.pathsep)[:2] == [sys.argv[2], sys.argv[1]]
+assert plugin_process_env("node", env) == {"PYTHONPATH": sys.argv[2]}
+subprocess.run([sys.executable, "-S", "-c", "import abx_plugins; print(abx_plugins.get_plugins_dir())"], env=child, check=True)
+""",
+            str(packages),
+            str(tmp_path / "lib"),
+            str(Path(abx_plugins.__file__)),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert Path(result.stdout.strip()) == abx_plugins.get_plugins_dir()
