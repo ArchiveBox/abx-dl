@@ -37,6 +37,14 @@ def remove_empty_output_dirs(output_dirs: Iterable[Path]) -> None:
             (output_dir / ".DS_Store").unlink(missing_ok=True)
             output_dir.rmdir()
         except OSError as error:
+            # rclone's NFS mount reports EIO for rmdir on a populated
+            # prefix. Confirm it contains output before treating that as
+            # ENOTEMPTY. Preserve real I/O failures and avoid listing every
+            # plugin directory on mounts that return the normal errno.
+            if error.errno == errno.EIO and error.filename == os.fspath(output_dir):
+                with os.scandir(output_dir) as entries:
+                    if next(entries, None) is not None:
+                        continue
             if error.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST, errno.ENOTDIR, errno.EISDIR):
                 raise
 
