@@ -119,7 +119,22 @@ jobs:
       # Ordinary tests reuse installs; cold-install tests choose their own libs.
       - name: Identify runtime dependency cache
         shell: bash
+        env:
+          REUSE_TOOLS: ${{ strategy.job-index != 0 && runner.environment == 'self-hosted' }}
+          CI_PYTHON: ${{ steps.python.outputs.python-version }}
         run: |
+          # Keep validated binaries outside checkout and runner temp cleanup.
+          # Only the hosted cache needs a download key.
+          if [[ "$REUSE_TOOLS" == true ]]; then
+            echo "ABXPKG_LIB_DIR=${RUNNER_TOOL_CACHE:?}/abxpkg/$GITHUB_REPOSITORY/$RUNNER_NAME/$CI_PYTHON" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # A cancelled job may have left a partial install in runner temp.
+          if [[ "${{ strategy.job-index }}" == 0 ]]; then
+            echo "ABXPKG_LIB_DIR=$(mktemp -d "$RUNNER_TEMP/runtime-abx-lib.XXXXXXXX")" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "ABXPKG_LIB_DIR=$RUNNER_TEMP/runtime-abx-lib" >> "$GITHUB_ENV"
           uv run --no-project python - <<'PYTHON' >> "$GITHUB_ENV"
           import hashlib
           import json
@@ -132,6 +147,7 @@ jobs:
           PYTHON
 
       - name: Reuse validated runtime dependencies
+        if: strategy.job-index != 0 && runner.environment == 'github-hosted'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/runtime-abx-lib
@@ -139,14 +155,28 @@ jobs:
           restore-keys: |
             abxpkg-v1-${{ matrix.os }}-${{ runner.arch }}-${{ runner.environment }}-${{ steps.python.outputs.python-version }}-${{ matrix.file }}-
 
+      # Run one clean install per matrix through the same CI proxy.
+      - name: Cache Python wheels
+        if: strategy.job-index != 0 && runner.environment == 'github-hosted'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-sync-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-sync-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-
+
       - name: Project host CI tools through abxpkg
         env:
-          ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
+          UV_NO_CACHE: ${{ strategy.job-index == 0 && '1' || '0' }}
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -Eeuo pipefail
-          ABXPKG_SPEC="$(uv run --no-cache --no-project python -c 'import tomllib; package = next(item for item in tomllib.load(open("uv.lock", "rb"))["package"] if item["name"] == "abxpkg"); wheel = package["wheels"][0]; print("abxpkg @ {}#{}".format(wheel["url"], wheel["hash"].replace(":", "=")))')"
+          if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted && "$UV_NO_CACHE" == 0 ]]; then
+            export UV_CACHE_DIR="${RUNNER_TOOL_CACHE:?}/uv/$GITHUB_REPOSITORY/$RUNNER_NAME/cache"
+          fi
+          ABXPKG_SPEC="$(uv run --no-project python -c 'import tomllib; package = next(item for item in tomllib.load(open("uv.lock", "rb"))["package"] if item["name"] == "abxpkg"); wheel = package["wheels"][0]; print("abxpkg @ {}#{}".format(wheel["url"], wheel["hash"].replace(":", "=")))')"
           test -n "$ABXPKG_SPEC"
-          uv run --no-cache --no-project --with "$ABXPKG_SPEC" abxpkg env --install \
+          uv run --no-project --with "$ABXPKG_SPEC" abxpkg env --install \
             --lib="$ABXPKG_LIB_DIR" \
             --deps-from="$GITHUB_WORKSPACE/.github/configs/ci-tooling.json:orchestration_binaries" >> "$GITHUB_ENV"
           # env emits a PATH delta; GitHub assignments do not merge it.
@@ -154,20 +184,33 @@ jobs:
           echo "$ABXPKG_LIB_DIR/env/bin" >> "$GITHUB_PATH"
 
       - name: Install Python dependencies
-        run: '"${UV_BINARY}" sync --no-cache --locked --dev --no-sources'
+        env:
+          UV_NO_CACHE: ${{ strategy.job-index == 0 && '1' || '0' }}
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CI_PYTHON: ${{ steps.python.outputs.python-version }}
+        run: |
+          # Checkout cleans .venv and the runner clears its temp directory. Keep
+          # one environment per worker and Python, and reconcile it on every job.
+          if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted && "$UV_NO_CACHE" == 0 ]]; then
+            root="${RUNNER_TOOL_CACHE:?}/uv/$GITHUB_REPOSITORY/$RUNNER_NAME"
+            export UV_CACHE_DIR="$root/cache"
+            export UV_PROJECT_ENVIRONMENT="$root/$CI_PYTHON"
+          fi
+          "$UV_BINARY" sync --locked --dev --no-sources --python "$pythonLocation/bin/python"
+          # Keep the override out of nested uv projects launched by tests.
+          if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted && "$UV_NO_CACHE" == 0 ]]; then
+            ln -sT "$UV_PROJECT_ENVIRONMENT" .venv
+          fi
 
       - name: Install real search backend dependency
         if: contains(matrix.files, 'tests/test_search_command_lifecycle.py')
-        env:
-          ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install search_backend_ripgrep
 
       # On a cold runner the Chromium download can consume the entire capture
       # deadline before the memory guard has a browser process to observe.
       - name: Install Chrome for memory guard tests
         if: contains(matrix.files, 'tests/test_process_memory.py')
-        env:
-          ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome title
 
       # The interrupt test sends a signal to a running navigation hook and the
@@ -175,13 +218,9 @@ jobs:
       # starts its deadline for interacting with the live browser.
       - name: Install browser clients for CLI tests
         if: contains(matrix.files, 'tests/test_cli.py')
-        env:
-          ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome browserharness playwright puppeteer stagehand dom
 
       - name: Run repo test suite
-        env:
-          ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
         run: $UV_BINARY run --no-cache --no-sync --no-sources pytest -q -n 2 --durations=20 ${{ matrix.files_arg }}
 
   test-all:
