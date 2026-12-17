@@ -549,7 +549,22 @@ def get_required_binary_requests(
                 path = Path(name)
                 # The host can persist a projected launcher between runs.
                 # It must not pin the next install to the version it replaced.
-                if managed_binary_projection_target(path, Path(lib_dir)):
+                selector = ENV_PLACEHOLDER_RE.fullmatch(name_template)
+                key = selector.group(1) if selector else ""
+                default = plugin.config.properties.get(key, {}).get("default")
+                # ArchiveBox can save a managed launcher directly when the
+                # fallback provider has no env/bin alias. Re-resolve only
+                # package-owned launchers matching the declared command.
+                # A process override or an external path remains authoritative.
+                managed = (
+                    path.is_relative_to(lib_dir)
+                    and path.name == default
+                    and (
+                        path.relative_to(lib_dir).match("uv/packages/*/venv/bin/*")
+                        or path.relative_to(lib_dir).match("pnpm/packages/*/node_modules/.bin/*")
+                    )
+                )
+                if os.environ.get(key) != name and (managed or managed_binary_projection_target(path, Path(lib_dir))):
                     name = path.name
             record["name"] = name
         requests.append(record)

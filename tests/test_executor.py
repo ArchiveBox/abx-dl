@@ -3692,3 +3692,30 @@ def test_offline_article_parsers_release_browser_before_parsing_saved_html(tmp_p
         started = next(i for i, row in enumerate(lifecycle) if row[:2] == ("started", plugin))
         assert outlinks_completed < started
         assert tab_completed < started
+
+
+def test_managed_launcher_does_not_pin_later_discovery(tmp_path: Path) -> None:
+    from abxpkg import UvProvider
+
+    plugin = PluginCatalog.discover()["gallerydl"]
+    lib_dir = Path(os.environ["ABXPKG_LIB_DIR"])
+    installed = UvProvider(install_root=lib_dir / "uv", min_release_age=0).install("gallery-dl")
+    assert installed and installed.loaded_abspath
+    launcher = installed.loaded_abspath
+    assert launcher.is_file()
+
+    def request_name(path: Path) -> str:
+        return get_required_binary_requests(
+            plugin,
+            plugin.config.required_binaries,
+            overrides={**get_initial_env(), "GALLERYDL_BINARY": str(path)},
+        )[0]["name"]
+
+    # ArchiveBox persists resolved launchers. A newly available host package
+    # must be considered on the next install, even when the old file exists.
+    assert request_name(launcher) == "gallery-dl"
+    explicit = tmp_path / "gallery-dl"
+    explicit.symlink_to(launcher)
+    assert request_name(explicit) == str(explicit)
+    os.environ["GALLERYDL_BINARY"] = str(launcher)
+    assert request_name(launcher) == str(launcher)
