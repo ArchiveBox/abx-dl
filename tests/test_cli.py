@@ -1,3 +1,6 @@
+# ci-runner: hosted
+# Browser downloads need Chrome alive through the final chunk. A busy shared
+# host can hit the 512 MiB memory reserve and kill Chrome just after launch.
 import asyncio
 import importlib.metadata
 import io
