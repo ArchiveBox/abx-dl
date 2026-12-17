@@ -1152,13 +1152,13 @@ class LiveBusUI:
         self.binary_request_finalizers.add(finalizer)
         finalizer.add_done_callback(self.binary_request_finalizers.discard)
         if self.progress is None or self.task_id is None:
-            self._print_started_row(row)
+            # Streamed logs cannot erase a pending lookup once PATH resolves it.
             return
         current_task = self.progress.tasks[self.task_id]
         seen_hooks = max(current_task.completed + len(self.active_row_keys), 1)
         self.progress.update(self.task_id, total=seen_hooks)
         self.progress.update(self.task_id, description=_progress_hook_description(row.hook_name))
-        self._refresh_live(force=True)
+        self._refresh_live()
 
     async def _finalize_binary_request_when_done(self, event: BinaryRequestEvent, row_key: str) -> None:
         try:
@@ -1212,37 +1212,36 @@ class LiveBusUI:
             self.completed_binary_request_ids.add(event.event_parent_id)
             self.row_key_by_event_id[event.event_parent_id] = row_key
 
-        # Cached lookups and new installs emit the same event. Show the provider
-        # that found the executable, including when the request row already exists.
-        hook_name = f"{event.binprovider or 'resolve'}:{event.name}"
-        row = self.live_results.get(row_key)
-        if isinstance(row, _LiveProcessRecord):
-            row.hook_name = hook_name
-        else:
-            row = _LiveProcessRecord(
-                id=row_key,
-                plugin=plugin_name or "-",
-                hook_name=hook_name,
-                timeout=int(event.event_timeout or self.timeout_seconds),
-                phase="Resolve",
-            )
-        record = _BinaryRecord(
-            name=event.name,
-            abspath=event.abspath,
-            version=event.version,
-            plugin=event.binprovider or "-",
-            hook_name="-",
-            status="installed",
-        )
-        row.started_at = row.started_at or datetime.now(UTC).isoformat()
-        row.ended_at = now_iso()
-        row.status = "succeeded"
-        row.output = record.display_output
-        self.live_results[row_key] = row
+        # PATH hits finish the request and advance progress, but leave no
+        # permanent row in the capture output.
+        row = self.live_results.pop(row_key, None)
         if row_key in self.active_row_keys:
             self.active_row_keys.remove(row_key)
-        self.live_results.pop(row_key, None)
-        self._print_completed_row(row)
+        if event.binprovider != "env":
+            hook_name = f"{event.binprovider or 'resolve'}:{event.name}"
+            if isinstance(row, _LiveProcessRecord):
+                row.hook_name = hook_name
+            else:
+                row = _LiveProcessRecord(
+                    id=row_key,
+                    plugin=plugin_name or "-",
+                    hook_name=hook_name,
+                    timeout=int(event.event_timeout or self.timeout_seconds),
+                    phase="Resolve",
+                )
+            record = _BinaryRecord(
+                name=event.name,
+                abspath=event.abspath,
+                version=event.version,
+                plugin=event.binprovider or "-",
+                hook_name="-",
+                status="installed",
+            )
+            row.started_at = row.started_at or datetime.now(UTC).isoformat()
+            row.ended_at = now_iso()
+            row.status = "succeeded"
+            row.output = record.display_output
+            self._print_completed_row(row)
         if self.progress is None or self.task_id is None:
             return
         current_task = self.progress.tasks[self.task_id]

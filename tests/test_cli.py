@@ -1329,27 +1329,28 @@ def test_live_ui_closes_fast_real_binary_requests_without_stale_started_rows(tmp
             )
             await request.now(timeout=30)
             await request.wait(timeout=30)
+            assert request.event_id in live_ui.completed_binary_request_ids
         await bus.wait_until_idle()
 
     asyncio.run(run())
 
     assert live_ui.live_results == {}
     assert live_ui.active_row_keys == []
-    assert output.getvalue().count("succeeded") == 2
-    assert "[STARTED]" not in output.getvalue()
-    assert output.getvalue().count("env:") == 2
-    assert "install:" not in output.getvalue()
+    assert not live_ui.pending_binary_rows
+    assert not live_ui.streamed_header
+    assert output.getvalue() == ""
 
 
-def test_live_ui_tracks_concurrent_real_binary_requests_with_same_name(tmp_path: Path) -> None:
-    bus = create_bus(total_timeout=30.0, name="concurrent_binary_ui_lifecycle")
+@pytest.mark.parametrize("interactive", [False, True])
+def test_live_ui_tracks_concurrent_real_binary_requests_with_same_name(tmp_path: Path, interactive: bool) -> None:
+    bus = create_bus(total_timeout=30.0, name=f"concurrent_binary_ui_lifecycle_{interactive}")
     output = io.StringIO()
     live_ui = cli_module.LiveBusUI(
         bus,
         total_hooks=2,
         timeout_seconds=30,
-        ui_console=Console(file=output, force_terminal=False, color_system=None),
-        interactive_tty=False,
+        ui_console=Console(file=output, force_terminal=interactive, color_system=None),
+        interactive_tty=interactive,
     )
     BinaryService(bus, auto_install=False)
 
@@ -1369,16 +1370,22 @@ def test_live_ui_tracks_concurrent_real_binary_requests_with_same_name(tmp_path:
         await asyncio.gather(*(request.now(timeout=30) for request in requests))
         await asyncio.gather(*(request.wait(timeout=30) for request in requests))
         await bus.wait_until_idle()
+        assert live_ui.completed_binary_request_ids == {request.event_id for request in requests}
 
-    asyncio.run(run())
+    with live_ui:
+        asyncio.run(run())
 
     assert live_ui.live_results == {}
     assert live_ui.active_row_keys == []
     assert not live_ui.pending_binary_rows
-    assert output.getvalue().count("succeeded") == 2
-    assert output.getvalue().count("[STARTED] Resolve") == 2
-    assert output.getvalue().count("env:") == 2
-    assert "install:" not in output.getvalue()
+    assert not live_ui.streamed_header
+    if interactive:
+        assert live_ui.progress is not None and live_ui.task_id is not None
+        assert live_ui.progress.tasks[live_ui.task_id].completed == 2
+        assert "succeeded" not in output.getvalue()
+        assert "env:" not in output.getvalue()
+    else:
+        assert output.getvalue() == ""
 
 
 def test_live_ui_marks_unresolved_real_binary_request_failed(tmp_path: Path) -> None:
