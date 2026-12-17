@@ -1204,6 +1204,16 @@ def test_binary_record_display_output_prefers_abspath_then_version() -> None:
     assert record.display_output == "/opt/homebrew/bin/wget 1.25.0"
 
 
+def test_binary_record_displays_env_symlink_target(tmp_path: Path) -> None:
+    executable = Path(sys.executable)
+    link = tmp_path / "env" / "bin" / executable.name
+    link.parent.mkdir(parents=True)
+    link.symlink_to(executable)
+    record = cli_module._BinaryRecord(name=link.name, abspath=str(link), plugin="env", hook_name="-", status="installed")
+    assert record.display_output == str(executable.resolve())
+    assert record.abspath == str(link)
+
+
 def test_format_archive_result_line_includes_requested_fields() -> None:
     result = ArchiveResult(
         snapshot_id="snap",
@@ -1326,7 +1336,9 @@ def test_live_ui_closes_fast_real_binary_requests_without_stale_started_rows(tmp
     assert live_ui.live_results == {}
     assert live_ui.active_row_keys == []
     assert output.getvalue().count("succeeded") == 2
-    assert "[STARTED] Install" not in output.getvalue()
+    assert "[STARTED]" not in output.getvalue()
+    assert output.getvalue().count("env:") == 2
+    assert "install:" not in output.getvalue()
 
 
 def test_live_ui_tracks_concurrent_real_binary_requests_with_same_name(tmp_path: Path) -> None:
@@ -1364,7 +1376,9 @@ def test_live_ui_tracks_concurrent_real_binary_requests_with_same_name(tmp_path:
     assert live_ui.active_row_keys == []
     assert not live_ui.pending_binary_rows
     assert output.getvalue().count("succeeded") == 2
-    assert output.getvalue().count("[STARTED] Install") == 2
+    assert output.getvalue().count("[STARTED] Resolve") == 2
+    assert output.getvalue().count("env:") == 2
+    assert "install:" not in output.getvalue()
 
 
 def test_live_ui_marks_unresolved_real_binary_request_failed(tmp_path: Path) -> None:
@@ -1608,6 +1622,8 @@ def test_capture_isolates_missing_plugin_binary_but_install_remains_strict(tmp_p
     # remaining installs (ffmpeg can require a full package-manager install).
     assert "install:node" not in captured.stderr, captured.stderr
     assert "install:ffmpeg" not in captured.stderr, captured.stderr
+    assert "resolve:node" not in captured.stderr, captured.stderr
+    assert "resolve:ffmpeg" not in captured.stderr, captured.stderr
     records = [json.loads(line) for line in (output_dir / "index.jsonl").read_text().splitlines() if line.startswith("{")]
     results = [record for record in records if record["type"] == "ArchiveResult"]
     assert any(record["plugin"] == "ytdlp" and record["status"] == "failed" for record in results)

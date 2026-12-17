@@ -536,10 +536,13 @@ def _record_plugin_name(record: VisibleRecord) -> str:
 
 
 def _render_hook_name_cell(record: VisibleRecord) -> Text:
-    return _render_hook_name_cell_cached(
+    cell = _render_hook_name_cell_cached(
         _record_hook_name(record),
         _record_plugin_name(record).strip(),
     ).copy()
+    if isinstance(record, _LiveProcessRecord) and record.phase == "Resolve" and ":" in cell.plain:
+        cell.stylize("bright_green", 0, cell.plain.index(":"))
+    return cell
 
 
 @lru_cache(maxsize=1024)
@@ -1134,14 +1137,13 @@ class LiveBusUI:
             else _LiveProcessRecord(
                 id=row_key,
                 plugin=plugin_name or "-",
-                hook_name=f"install:{event.name}",
+                hook_name=f"resolve:{event.name}",
                 timeout=int(event.event_timeout or self.timeout_seconds),
-                phase="Install",
+                phase="Resolve",
                 started_at=datetime.now(UTC).isoformat(),
             )
         )
         row.plugin = plugin_name or row.plugin
-        row.hook_name = f"install:{event.name}"
         row.timeout = int(event.event_timeout or self.timeout_seconds)
         row.output = _binary_event_output(event)
         row.status = "started"
@@ -1155,7 +1157,7 @@ class LiveBusUI:
         current_task = self.progress.tasks[self.task_id]
         seen_hooks = max(current_task.completed + len(self.active_row_keys), 1)
         self.progress.update(self.task_id, total=seen_hooks)
-        self.progress.update(self.task_id, description=_progress_hook_description(f"install:{event.name}"))
+        self.progress.update(self.task_id, description=_progress_hook_description(row.hook_name))
         self._refresh_live(force=True)
 
     async def _finalize_binary_request_when_done(self, event: BinaryRequestEvent, row_key: str) -> None:
@@ -1210,18 +1212,20 @@ class LiveBusUI:
             self.completed_binary_request_ids.add(event.event_parent_id)
             self.row_key_by_event_id[event.event_parent_id] = row_key
 
-        existing = self.live_results.get(row_key)
-        row = (
-            existing
-            if isinstance(existing, _LiveProcessRecord)
-            else _LiveProcessRecord(
+        # Cached lookups and new installs emit the same event. Show the provider
+        # that found the executable, including when the request row already exists.
+        hook_name = f"{event.binprovider or 'resolve'}:{event.name}"
+        row = self.live_results.get(row_key)
+        if isinstance(row, _LiveProcessRecord):
+            row.hook_name = hook_name
+        else:
+            row = _LiveProcessRecord(
                 id=row_key,
                 plugin=plugin_name or "-",
-                hook_name=f"install:{event.name}",
+                hook_name=hook_name,
                 timeout=int(event.event_timeout or self.timeout_seconds),
-                phase="Install",
+                phase="Resolve",
             )
-        )
         record = _BinaryRecord(
             name=event.name,
             abspath=event.abspath,
@@ -1735,7 +1739,9 @@ class _BinaryRecord:
             return self.error
         parts = []
         if self.abspath:
-            parts.append(self.abspath)
+            # abxpkg links PATH tools into env/bin. Show their source without
+            # changing the executable path used by the hooks.
+            parts.append(os.path.realpath(self.abspath) if self.plugin == "env" else self.abspath)
         if self.version:
             parts.append(self.version)
         if not parts:
