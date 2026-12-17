@@ -140,7 +140,10 @@ def _processes_by_parent() -> dict[int, list[int]]:
                 if not entry.name.isdecimal():
                     continue
                 try:
-                    stat = (Path(entry.path) / "stat").read_bytes()
+                    # procfs supplies this record in one read. Avoid building
+                    # Path and buffered stream objects for every PID on the host.
+                    with open(entry.path + "/stat", "rb", buffering=0) as stream:
+                        stat = stream.read()
                     _state, ppid, _rest = stat.rpartition(b") ")[2].split(None, 2)
                     parents[int(ppid)].append(int(entry.name))
                 except (OSError, ValueError):
@@ -154,13 +157,41 @@ def _processes_by_parent() -> dict[int, list[int]]:
     return parents
 
 
-def _owned_descendants(process: psutil.Process, parents: dict[int, list[int]]) -> list[psutil.Process]:
+if sys.platform == "darwin":
+    import ctypes
+
+    # libproc can enumerate one parent's immediate children directly. A
+    # process_iter census queries every unrelated process on the Mac multiple
+    # times, even when a new hook has no children at all.
+    _proc_listchildpids = ctypes.CDLL(None, use_errno=True).proc_listchildpids
+    _proc_listchildpids.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+    _proc_listchildpids.restype = ctypes.c_int
+
+
+def _owned_descendants(process: psutil.Process, parents: dict[int, list[int]] | None) -> list[psutil.Process]:
     children: list[psutil.Process] = []
     pending = [process]
     seen = {process.pid}
     while pending:
         parent = pending.pop()
-        for pid in parents.get(parent.pid, []):
+        if parents is not None:
+            pids = parents.get(parent.pid, [])
+        elif sys.platform == "darwin":
+            buffer = (ctypes.c_int * 16)()
+            # libproc takes bytes but returns a PID count. A full buffer may
+            # be truncated, so grow it before checking the identities below.
+            while True:
+                ctypes.set_errno(0)
+                count = _proc_listchildpids(parent.pid, buffer, ctypes.sizeof(buffer))
+                if count < 0 or (not count and ctypes.get_errno()):
+                    return process.children(recursive=True)
+                if count < len(buffer):
+                    break
+                buffer = (ctypes.c_int * (2 * len(buffer)))()
+            pids = buffer[:count]
+        else:
+            return process.children(recursive=True)
+        for pid in pids:
             if pid in seen:
                 continue
             try:
@@ -271,7 +302,7 @@ def _enforce_memory_limit(
         return ""
     try:
         process = psutil.Process(event.pid)
-        children = process.children(recursive=True) if parents is None else _owned_descendants(process, parents)
+        children = _owned_descendants(process, parents)
         used = process.memory_info().rss
         for child in children:
             try:
@@ -307,7 +338,8 @@ def _enforce_memory_limits(checks: list[_HookMemoryCheck]) -> list[str | Excepti
     # hook already known to use little RSS needs its check, not a second walk
     # of every PID on the host before almost the same set of checks.
     try:
-        parents = _processes_by_parent() if len(checks) > 1 else None
+        shared = sys.platform.startswith("linux") or (sys.platform != "darwin" and len(checks) > 1)
+        parents = _processes_by_parent() if shared else None
     except (OSError, psutil.Error):
         # Without a readable process table these checks have no sample, just
         # like a failed children() call in the single-hook guard.

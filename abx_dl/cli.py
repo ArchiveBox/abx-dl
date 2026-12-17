@@ -1579,7 +1579,11 @@ def dl(
     snapshot_timeout = compute_phase_timeout(snapshot_hooks, user_config)
     selected = list(selected_catalog)
     total_timeout = install_timeout + crawl_setup_timeout + snapshot_timeout
-    total_hooks = _count_install_requests(selected_catalog) + len(crawl_setup_hooks) + len(snapshot_hooks)
+    # Only the interactive progress bar needs a total. Counting installs
+    # resolves every dependency schema a second time before the first hook.
+    total_hooks = len(crawl_setup_hooks) + len(snapshot_hooks)
+    if interactive_tty:
+        total_hooks += _count_install_requests(selected_catalog)
     bus = create_bus(total_timeout=total_timeout)
     live_ui = LiveBusUI(
         bus,

@@ -54,12 +54,10 @@ async def build_plugin_process_env(
     )
     for binary_event in reversed(binary_events):
         if binary_event.env:
-            binary_request = await bus.find(
-                BinaryRequestEvent,
-                past=True,
-                future=False,
-                where=lambda candidate: candidate.event_id == binary_event.event_parent_id,
-            )
+            # The parent ID already identifies this exact install request.
+            # Scanning the output history for each dependency scales with
+            # every previous snapshot even when the provider is unchanged.
+            binary_request = bus.event_history.get(binary_event.event_parent_id or "")
             binary_env = binary_event.env
             if isinstance(binary_request, BinaryRequestEvent) and binary_request.base_env is not None:
                 binary_env = {key: value for key, value in binary_event.env.items() if binary_request.base_env.get(key) != value}
