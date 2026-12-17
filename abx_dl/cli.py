@@ -1916,7 +1916,9 @@ def _run_plugin_install(
         console.print("\n[bold red]Failure details:[/bold red]")
         for row in failed_request_rows:
             console.print(f"\n[bold cyan]{row.plugin} / {row.hook_name}[/bold cyan]")
-            console.print(escape(row.failure_details or row.output))
+            # Piped diagnostics must preserve complete paths, even when a
+            # path exceeds Rich's default width for redirected output.
+            console.print(escape(row.failure_details or row.output), soft_wrap=not console.is_terminal)
         console.print(f"\n[bold red]❌ {len(failed_request_rows)} install step(s) failed.[/bold red]")
         return 1
 

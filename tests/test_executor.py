@@ -157,21 +157,24 @@ def test_silent_hook_completion_is_not_delayed_by_output_polling(tmp_path, https
     """Real parsers wait for HTTP bodies long enough to enter idle backoff.
 
     Staggered response completion covers the polling interval. The parser writes
-    urls.jsonl immediately before its final stdout record and exit, so that real
-    artifact's mtime measures how promptly the runner records completion.
+    urls.jsonl before emitting its result and shutting down Python. Measure from
+    the last observation of the live child so interpreter shutdown isn't counted
+    as a delay in the runner.
     """
     hook = PluginCatalog.discover()["parse_txt_urls"].filter_hooks("Snapshot")[0]
     responses = [
         _streaming_http_response(httpserver, f"/slow-{index}.txt", payload=b"https://example.com/discovered\n") for index in range(5)
     ]
 
-    async def run() -> list[ProcessCompletedEvent]:
+    async def run() -> list[tuple[ProcessCompletedEvent, float]]:
         async def parse(index, response):
             url, started, release = response
             snapshot_dir = tmp_path / f"snapshot-{index}"
+            bus = create_bus(total_timeout=60.0, name=f"silent_hook_{index}_{tmp_path.name}")
             task = asyncio.create_task(
                 execute_hook(
                     hook,
+                    bus=bus,
                     output_dir=snapshot_dir / hook.plugin_name,
                     env={**os.environ, "SNAP_DIR": str(snapshot_dir)},
                     arguments={"url": url},
@@ -182,21 +185,36 @@ def test_silent_hook_completion_is_not_delayed_by_output_polling(tmp_path, https
                     assert not task.done(), (await task).stderr
                     await asyncio.sleep(0.01)
                 await asyncio.sleep(2 + index / 10)
+                child = await bus.find(ProcessStartedEvent, past=True, future=False)
+                assert isinstance(child, ProcessStartedEvent) and child.pid > 0
+                last_alive = datetime.now().timestamp()
+                assert _pid_is_alive(child.pid)
             finally:
                 release.set()
-            return await task
+            # Sample independently of the runner's output and wait tasks.
+            # Timestamp before probing so the interval includes the full delay.
+            while not task.done():
+                await asyncio.sleep(0.01)
+                sampled_at = datetime.now().timestamp()
+                if not _pid_is_alive(child.pid):
+                    break
+                last_alive = sampled_at
+            completed = await task
+            assert completed.pid == child.pid and not _pid_is_alive(child.pid)
+            return completed, last_alive
 
         tasks = [parse(index, response) for index, response in enumerate(responses)]
         return await asyncio.gather(*tasks)
 
     delays = []
-    for completed in asyncio.run(run()):
+    for completed, last_alive in asyncio.run(run()):
         assert completed.exit_code == 0, completed.stderr
         output = Path(completed.output_dir) / "urls.jsonl"
         records = [json.loads(line) for line in output.read_text().splitlines()]
         assert [record["url"] for record in records] == ["https://example.com/discovered"]
         assert any(json.loads(line).get("status") == "succeeded" for line in completed.stdout.splitlines() if line.startswith("{"))
-        delays.append(datetime.fromisoformat(completed.end_ts).timestamp() - output.stat().st_mtime)
+        delays.append(datetime.fromisoformat(completed.end_ts).timestamp() - last_alive)
+    assert len(delays) == 5 and min(delays) >= 0, delays
     assert max(delays) < 0.2, delays
 
 

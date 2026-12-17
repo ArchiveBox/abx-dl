@@ -207,6 +207,12 @@ class PluginBinariesService(BaseService):
             try:
                 completed_request = await emitted_request.now()
                 await completed_request.event_results_list(raise_if_none=False)
+                # abxpkg leaves an unavailable explicit path unresolved without
+                # raising. Only a BinaryEvent for this request confirms success.
+                if self.continue_on_binary_error and self.auto_install and not request_event.dry_run:
+                    resolved = await self.bus.find(BinaryEvent, child_of=request_event, past=True, future=False, name=request_event.name)
+                    if resolved is None:
+                        failed_plugins.add(plugin_name)
             except BinaryOperationError:
                 if not self.continue_on_binary_error:
                     raise
