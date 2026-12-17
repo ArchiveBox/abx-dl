@@ -52,7 +52,7 @@ from ..process_utils import (
     write_pid_file_with_mtime,
     _send_signal,
 )
-from .base import BaseService, wait_for_crawl_resume, wait_for_process_ready
+from .base import BaseService, wait_for_crawl_resume, wait_for_process_ready, wait_for_process_start
 
 ProcessStatus = Literal["succeeded", "failed", "skipped"]
 
@@ -1320,7 +1320,7 @@ class ProcessService(BaseService):
             retry_event._snapshot_force_stop_signal = event._snapshot_force_stop_signal
             await self.bus.emit(retry_event).now()
             if event.is_background and not self.abort_requested:
-                restarted = await self.bus.find(ProcessStartedEvent, event_parent_id=retry_event.event_id, past=True, future=False)
+                restarted = await wait_for_process_start(self.bus, retry_event, 0.0)
                 if restarted is not None:
                     # Retrying startup must re-establish the same readiness
                     # barrier as the first attempt. Merely spawning its PID

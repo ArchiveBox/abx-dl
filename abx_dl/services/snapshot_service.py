@@ -40,16 +40,15 @@ from ..limits import parse_filesize_to_bytes
 from ..models import Snapshot
 from ..models import ArchiveResult, Hook, Plugin, PluginEnv, SnapshotInputURLPattern, write_jsonl
 from ..output_files import remove_empty_output_dirs
-from .base import BaseService, ProcessExitedBeforeReadyError, wait_for_process_ready, wait_for_crawl_resume
+from .base import (
+    BaseService,
+    ProcessExitedBeforeReadyError,
+    wait_for_crawl_resume,
+    wait_for_process_completed,
+    wait_for_process_ready,
+    wait_for_process_start,
+)
 from .binary_service import build_plugin_process_env
-
-
-async def _wait_for_process_completed(event: ProcessCompletedEvent | None, timeout: float | None) -> ProcessCompletedEvent | None:
-    if event is None:
-        return None
-    await event.wait(timeout=timeout)
-    await event.event_results_list()
-    return event
 
 
 async def _run_event_now(event: BaseEvent, timeout: float | None = None) -> BaseEvent:
@@ -388,7 +387,7 @@ class SnapshotService(BaseService):
                     # ProcessService emits this only after exit, file scan, and
                     # output drain. Don't make an extractor failure fatal to a
                     # consumer that can read other outputs or fetch independently.
-                    await _wait_for_process_completed(completed, None)
+                    await wait_for_process_completed(completed, None)
                     if producer.interruption_done is not None:
                         await producer.interruption_done.wait()
                     settled.add(producer.event_id)
@@ -546,7 +545,7 @@ class SnapshotService(BaseService):
             process_event._snapshot_force_stop_signal = event._force_stop_signal
             if hook.is_background:
                 background_process = event.emit(process_event)
-                started = asyncio.create_task(self._wait_for_process_start(background_process, started_wait_timeout))
+                started = asyncio.create_task(wait_for_process_start(self.bus, background_process, started_wait_timeout))
                 force_stopped = asyncio.create_task(event._force_stop_signal.wait())
                 try:
                     # A stopped command can finish without starting an OS process.
@@ -588,7 +587,7 @@ class SnapshotService(BaseService):
                 )
                 if completed_process is None:
                     raise RuntimeError(f"Foreground hook {hook.name} did not complete")
-                await _wait_for_process_completed(completed_process, handler_timeout)
+                await wait_for_process_completed(completed_process, handler_timeout)
                 if await self.should_abort():
                     return
                 await self._prepare_input_url_outputs(completed_process, patterns, stop)
@@ -949,7 +948,8 @@ class SnapshotService(BaseService):
         started_processes: list[tuple[ProcessEvent, ProcessStartedEvent]] = []
         cleanup_errors: list[Exception] = []
         for process_event in background_process_events:
-            started_process = await self._wait_for_process_start(
+            started_process = await wait_for_process_start(
+                self.bus,
                 process_event,
                 0.0 if process_event.force_stop_requested else min(5.0, event.event_timeout or 5.0),
             )
@@ -964,7 +964,7 @@ class SnapshotService(BaseService):
             )
             if completed_process is not None:
                 try:
-                    await _wait_for_process_completed(completed_process, event.event_timeout)
+                    await wait_for_process_completed(completed_process, event.event_timeout)
                 except Exception as error:
                     # The process is already gone; a failed result consumer
                     # must not leave unrelated recorders or their browser alive.
@@ -1009,7 +1009,7 @@ class SnapshotService(BaseService):
                     )
                     if completed is None:
                         raise RuntimeError(f"Background hook {process_event.hook_name} did not complete")
-                    await _wait_for_process_completed(completed, grace + 10.0)
+                    await wait_for_process_completed(completed, grace + 10.0)
                 except Exception as error:
                     cleanup_errors.append(error)
 

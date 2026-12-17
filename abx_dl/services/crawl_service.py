@@ -24,16 +24,8 @@ from ..events import (
 from ..models import Snapshot
 from ..models import Hook, Plugin
 from ..output_files import remove_empty_output_dirs
-from .base import BaseService, wait_for_process_ready, wait_for_crawl_resume
+from .base import BaseService, wait_for_crawl_resume, wait_for_process_completed, wait_for_process_ready, wait_for_process_start
 from .binary_service import build_plugin_process_env
-
-
-async def _wait_for_process_completed(event: ProcessCompletedEvent | None, timeout: float | None) -> ProcessCompletedEvent | None:
-    if event is None:
-        return None
-    await event.wait(timeout=timeout)
-    await event.event_results_list()
-    return event
 
 
 async def _run_event_now(event: BaseEvent, timeout: float | None = None) -> BaseEvent:
@@ -193,7 +185,7 @@ class CrawlService(BaseService):
             )
             if hook.is_background:
                 background_process = event.emit(process_event)
-                started_process = await self._wait_for_process_start(background_process, started_wait_timeout)
+                started_process = await wait_for_process_start(self.bus, background_process, started_wait_timeout)
                 if await self.should_abort():
                     return
                 if started_process is None:
@@ -216,7 +208,7 @@ class CrawlService(BaseService):
                 )
                 if completed_process is None:
                     raise RuntimeError(f"Foreground hook {hook.name} did not complete")
-                await _wait_for_process_completed(completed_process, handler_timeout)
+                await wait_for_process_completed(completed_process, handler_timeout)
                 if await self.should_abort():
                     return
 
@@ -276,7 +268,7 @@ class CrawlService(BaseService):
         started_processes: list[tuple[ProcessEvent, ProcessStartedEvent]] = []
         cleanup_errors: list[Exception] = []
         for process_event in setup_process_events:
-            started_process = await self._wait_for_process_start(process_event, 0.0)
+            started_process = await wait_for_process_start(self.bus, process_event, 0.0)
             if started_process is None:
                 continue
             assert isinstance(started_process, ProcessStartedEvent)
@@ -288,7 +280,7 @@ class CrawlService(BaseService):
             )
             if completed_process is not None:
                 try:
-                    await _wait_for_process_completed(completed_process, event.event_timeout)
+                    await wait_for_process_completed(completed_process, event.event_timeout)
                 except Exception as error:
                     # An exited hook's consumer failure must not prevent the
                     # remaining crawl resources from receiving their stop.
@@ -304,7 +296,7 @@ class CrawlService(BaseService):
                     )
                     if completed is None:
                         raise RuntimeError(f"Foreground hook {process_event.hook_name} did not complete")
-                    await _wait_for_process_completed(
+                    await wait_for_process_completed(
                         completed,
                         event.event_timeout,
                     )
@@ -351,7 +343,7 @@ class CrawlService(BaseService):
                     if completed is None:
                         raise RuntimeError(f"Background hook {process_event.hook_name} did not complete")
                     completion_waiters.append(
-                        _wait_for_process_completed(
+                        wait_for_process_completed(
                             completed,
                             float(process_event.timeout) + 10.0,
                         ),
