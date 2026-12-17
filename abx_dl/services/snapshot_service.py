@@ -546,14 +546,7 @@ class SnapshotService(BaseService):
             process_event._snapshot_force_stop_signal = event._force_stop_signal
             if hook.is_background:
                 background_process = event.emit(process_event)
-                started = asyncio.create_task(
-                    self.bus.find(
-                        ProcessStartedEvent,
-                        child_of=background_process,
-                        past=True,
-                        future=started_wait_timeout,
-                    ),
-                )
+                started = asyncio.create_task(self._wait_for_process_start(background_process, started_wait_timeout))
                 force_stopped = asyncio.create_task(event._force_stop_signal.wait())
                 try:
                     # A stopped command can finish without starting an OS process.
@@ -908,7 +901,10 @@ class SnapshotService(BaseService):
             future=False,
             where=lambda candidate: not candidate.is_background,
         )
-        if foreground_process is None and background_process_events:
+        # If scheduling failed before reaching the foreground hooks, waiting
+        # for recorders to exit on their own just delays the cleanup signal
+        # they need. Keep the full dependency order and flush grace below.
+        if not event.error and foreground_process is None and background_process_events:
             # With no foreground barrier, keep the capture alive until its actual
             # background attempts finish. Re-read attempts after pause/retry: a
             # fixed gather of the original events treats the stopped attempt as
@@ -932,7 +928,7 @@ class SnapshotService(BaseService):
                         ProcessCompletedEvent,
                         past=True,
                         future=False,
-                        pid=started.pid,
+                        event_parent_id=started.event_id,
                     )
                     elapsed = (datetime.now(UTC) - datetime.fromisoformat(started.start_ts)).total_seconds()
                     if completed is None and elapsed < grace_by_hook.get((started.plugin_name, started.hook_name), 60):
@@ -953,19 +949,16 @@ class SnapshotService(BaseService):
         started_processes: list[tuple[ProcessEvent, ProcessStartedEvent]] = []
         cleanup_errors: list[Exception] = []
         for process_event in background_process_events:
-            started_process = await self.bus.find(
-                ProcessStartedEvent,
-                event_parent_id=process_event.event_id,
-                past=True,
-                future=False if process_event.force_stop_requested else min(5.0, event.event_timeout or 5.0),
+            started_process = await self._wait_for_process_start(
+                process_event,
+                0.0 if process_event.force_stop_requested else min(5.0, event.event_timeout or 5.0),
             )
             if started_process is None:
                 continue
             assert isinstance(started_process, ProcessStartedEvent)
             completed_process = await self.bus.find(
                 ProcessCompletedEvent,
-                child_of=process_event,
-                pid=started_process.pid,
+                event_parent_id=started_process.event_id,
                 past=True,
                 future=False,
             )
@@ -1010,7 +1003,7 @@ class SnapshotService(BaseService):
                 try:
                     completed = await self.bus.find(
                         ProcessCompletedEvent,
-                        child_of=process_event,
+                        event_parent_id=started_process.event_id,
                         past=True,
                         future=grace + 10.0,
                     )

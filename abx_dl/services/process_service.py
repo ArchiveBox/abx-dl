@@ -43,7 +43,7 @@ from ..events import (
 )
 from ..execution import plugin_process_env
 from ..models import Process, now_iso, write_jsonl
-from ..output_files import iter_output_paths, scan_output_files
+from ..output_files import OutputFile, iter_output_paths, scan_output_files
 from ..process_utils import (
     GRACEFUL_SHUTDOWN_TIMEOUT,
     graceful_kill_by_pid_file,
@@ -825,10 +825,16 @@ class ProcessService(BaseService):
             try:
                 # Preparation failures belong to this hook just like spawn
                 # failures; they must not prevent later plugins from running.
-                await asyncio.to_thread(lambda: plugin_output_dir.is_dir() or plugin_output_dir.mkdir(parents=True, exist_ok=True))
-                # Completion without a hook result inventories only new files.
-                files_before = await asyncio.to_thread(lambda: set(iter_output_paths(plugin_output_dir)))
-                await asyncio.to_thread(runtime_dir.mkdir, parents=True, exist_ok=True)
+                def prepare_output() -> set[Path]:
+                    # Keep ordered filesystem work in one worker dispatch. No
+                    # descriptors change ownership until preparation succeeds.
+                    if not plugin_output_dir.is_dir():
+                        plugin_output_dir.mkdir(parents=True, exist_ok=True)
+                    existing = set(iter_output_paths(plugin_output_dir))
+                    runtime_dir.mkdir(parents=True, exist_ok=True)
+                    return existing
+
+                files_before = await asyncio.to_thread(prepare_output)
                 reader_stack = ExitStack()
                 spawn_stack, out_fh, err_fh, stdout_reader, stderr_reader = await asyncio.to_thread(
                     _open_process_spawn_files,
@@ -1055,37 +1061,28 @@ class ProcessService(BaseService):
                 stderr_state=stderr_state,
             ),
         )
-        wait_task = asyncio.create_task(process.wait())
         interrupted = False
         timed_out = False
         cancellation: asyncio.CancelledError | None = None
         try:
-            deadline = asyncio.get_running_loop().time() + event.timeout if event.timeout and not event.is_background else None
-            while True:
-                pending = {wait_task}
-                # Cleanup owns background resource termination. Waking those
-                # processes here would route them through the foreground user
-                # interrupt path before cleanup can record the scoped stop.
-                interrupt_task = None
-                if not event.is_background:
-                    interrupt_task = asyncio.create_task(self._abort_signal.wait())
-                    pending.add(interrupt_task)
-                remaining = None if deadline is None else max(deadline - asyncio.get_running_loop().time(), 0.0)
-                done, pending = await asyncio.wait(
-                    pending,
-                    timeout=remaining,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if interrupt_task is not None and interrupt_task not in done:
+            if event.is_background:
+                # Cleanup owns background termination. There is no timeout or
+                # foreground interrupt to race, so wait for the child directly.
+                await process.wait()
+            else:
+                wait_task = asyncio.create_task(process.wait())
+                interrupt_task = asyncio.create_task(self._abort_signal.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        (wait_task, interrupt_task),
+                        timeout=event.timeout or None,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
                     interrupt_task.cancel()
                 if not done:
                     timed_out = True
-                    await graceful_kill_process(process)
-                    await wait_task
-                    break
-                if wait_task in done:
-                    break
-                if interrupt_task is not None and interrupt_task in done:
+                elif wait_task not in done:
                     interrupted = True
                     await self.bus.emit(
                         ProcessKillEvent(
@@ -1097,7 +1094,6 @@ class ProcessService(BaseService):
                         ),
                     ).now()
                     await wait_task
-                    break
         except TimeoutError:
             timed_out = True
         except asyncio.CancelledError as error:
@@ -1111,7 +1107,11 @@ class ProcessService(BaseService):
         async def finish_process() -> str:
             nonlocal interrupted
             if timed_out or cancellation is not None:
-                await graceful_kill_process(process)
+                # Own timeout shutdown here, inside the shield. Signalling
+                # again after reaping risks targeting a recycled process group.
+                if process.returncode is None:
+                    await graceful_kill_process(process)
+                await process.wait()
             # Record the child's exit before waiting for stdout consumers,
             # remote file scans or an interrupt prompt. These can outlive the
             # process by seconds, but completion still needs all their results.
@@ -1139,7 +1139,7 @@ class ProcessService(BaseService):
 
             returncode = process.returncode if process.returncode is not None else 0
 
-            def read_completed_output() -> tuple[str, str]:
+            def read_completed_output() -> tuple[str, str, list[OutputFile]]:
                 # These readers own their inodes even if the hook removed its logs.
                 # Remote reads and close can wait in the kernel after process exit.
                 stdout_reader.seek(0)
@@ -1148,20 +1148,25 @@ class ProcessService(BaseService):
                 stderr = stderr_reader.read()
                 stdout_reader.close()
                 stderr_reader.close()
-                return stdout, stderr
+                # Inventory only new files, after both streams have drained.
+                # Keep the listing and metadata reads off the scheduler together.
+                new_paths = set(iter_output_paths(plugin_output_dir)) - files_before
+                if not new_paths:
+                    # Even resolving the containment root can cost several
+                    # remote lookups. There is nothing to inspect in this case.
+                    return stdout, stderr, []
+                new_files = scan_output_files(
+                    plugin_output_dir,
+                    file_paths=new_paths,
+                    containment_root=plugin_output_dir.parent,
+                    shared_file=partial(self.shared_file, event.env) if self.shared_file else None,
+                )
+                return stdout, stderr, new_files
 
-            stdout, stderr = await asyncio.to_thread(read_completed_output)
+            stdout, stderr, new_files = await asyncio.to_thread(read_completed_output)
             if stdout_state.memory_error:
                 stderr += "\n" + stdout_state.memory_error + "\n"
 
-            files_after = await asyncio.to_thread(lambda: set(iter_output_paths(plugin_output_dir)))
-            new_files = await asyncio.to_thread(
-                scan_output_files,
-                plugin_output_dir,
-                file_paths=files_after - files_before,
-                containment_root=plugin_output_dir.parent,
-                shared_file=partial(self.shared_file, event.env) if self.shared_file else None,
-            )
             if returncode == 0 and not stdout.strip() and (signal_match := SHELL_SIGNAL_STDERR_RE.search(stderr)):
                 returncode = 128 + int(signal_match.group(1))
 
@@ -1336,24 +1341,10 @@ class ProcessService(BaseService):
             hook_name=event.hook_name,
             pid=pid,
         )
-        for kill_event in kill_events:
-            snapshot_cleanup = await self.bus.find(
-                SnapshotCleanupEvent,
-                past=True,
-                future=False,
-                where=lambda candidate, kill_event=kill_event: self.bus.event_is_parent_of(candidate, kill_event),
-            )
-            if snapshot_cleanup is not None:
-                return True
-            crawl_cleanup = await self.bus.find(
-                CrawlCleanupEvent,
-                past=True,
-                future=False,
-                where=lambda candidate, kill_event=kill_event: self.bus.event_is_parent_of(candidate, kill_event),
-            )
-            if crawl_cleanup is not None:
-                return True
-        return False
+        return any(
+            isinstance(self.bus.event_history.get(kill.event_parent_id or ""), (SnapshotCleanupEvent, CrawlCleanupEvent))
+            for kill in kill_events
+        )
 
     async def _finish_stream_output(self, stream_task: asyncio.Task[None]) -> None:
         """Finish reading hook stdout after the hook process exits."""
@@ -1378,48 +1369,18 @@ class ProcessService(BaseService):
         ProcessStartedEvent. If the process is already gone, pid-file
         validation makes this a safe no-op.
         """
-        parent_event = await self.bus.find(
-            ProcessStartedEvent,
-            past=True,
-            future=False,
-            where=lambda candidate: self.bus.event_is_parent_of(candidate, event),
-        )
+        # Kill requests name their direct parent. Follow those links instead
+        # of walking the entire output history for each recorder. Still require
+        # a unique match within the owning snapshot or crawl before signalling.
+        parent_event = self.bus.event_history.get(event.event_parent_id or "")
         if isinstance(parent_event, ProcessStartedEvent):
             started_process = parent_event
         else:
-            parent_event = await self.bus.find(
-                SnapshotCleanupEvent,
-                past=True,
-                future=False,
-                where=lambda candidate: self.bus.event_is_parent_of(candidate, event),
-            )
-            if parent_event is None:
-                parent_event = await self.bus.find(
-                    CrawlCleanupEvent,
-                    past=True,
-                    future=False,
-                    where=lambda candidate: self.bus.event_is_parent_of(candidate, event),
-                )
             if not isinstance(parent_event, (SnapshotCleanupEvent, CrawlCleanupEvent)):
                 raise TypeError(f"Missing cleanup parent for ProcessKillEvent {event.event_id}")
-            root_event: SnapshotEvent | CrawlEvent | None
-            if isinstance(parent_event, SnapshotCleanupEvent):
-                found_root_event = await self.bus.find(
-                    SnapshotEvent,
-                    past=True,
-                    future=False,
-                    where=lambda candidate: self.bus.event_is_child_of(parent_event, candidate),
-                )
-                root_event = found_root_event if isinstance(found_root_event, SnapshotEvent) else None
-            else:
-                found_root_event = await self.bus.find(
-                    CrawlEvent,
-                    past=True,
-                    future=False,
-                    where=lambda candidate: self.bus.event_is_child_of(parent_event, candidate),
-                )
-                root_event = found_root_event if isinstance(found_root_event, CrawlEvent) else None
-            if root_event is None:
+            root_event = self.bus.event_history.get(parent_event.event_parent_id or "")
+            root_type = SnapshotEvent if isinstance(parent_event, SnapshotCleanupEvent) else CrawlEvent
+            if not isinstance(root_event, root_type):
                 raise RuntimeError(f"Missing root event for ProcessKillEvent {event.event_id}")
 
             matches = await self.bus.filter(

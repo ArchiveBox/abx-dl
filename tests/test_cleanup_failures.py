@@ -1,6 +1,7 @@
 """Real recorder shutdown must survive a consumer's filesystem failure."""
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -221,6 +222,20 @@ def test_snapshot_directory_failure_preserves_error_and_stops_recorders(tmp_path
             assert all(event.subprocess.returncode is not None for event in started)
             terminal = await bus.find(SnapshotCompletedEvent, past=True, future=False)
             assert terminal is not None
+            failed = await bus.find(ProcessCompletedEvent, plugin_name="headers", past=True, future=False)
+            assert failed is not None and failed.pid == 0 and failed.exit_code == -1
+            cleanup = await bus.find(SnapshotCleanupEvent, past=True, future=False)
+            assert cleanup is not None
+            # Measure only the scheduling gap, excluding Chrome startup and
+            # recorder shutdown. A failed spawn cannot use the 35s start budget.
+            gap = datetime.fromisoformat(cleanup.event_created_at) - datetime.fromisoformat(failed.event_created_at)
+            assert 0 <= gap.total_seconds() < 5
+            # The recorder needs SIGTERM to flush. Don't idle until its 30s
+            # capture timeout after a failed launch prevented navigation.
+            recorder = await bus.find(ProcessCompletedEvent, plugin_name="consolelog", past=True, future=False)
+            assert recorder is not None and recorder.exit_code == 0
+            stopped = datetime.fromisoformat(recorder.event_created_at) - datetime.fromisoformat(cleanup.event_created_at)
+            assert 0 <= stopped.total_seconds() < 15
             assert "RuntimeError: Background hook on_Snapshot__27_headers" in terminal.error
             assert "did not start" in terminal.error
             assert str(completed_output) in terminal.error

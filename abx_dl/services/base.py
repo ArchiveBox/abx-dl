@@ -7,7 +7,15 @@ from collections.abc import Awaitable, Callable
 
 from abxbus import BaseEvent, EventBus
 
-from ..events import CrawlAbortEvent, CrawlPauseEvent, CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent, ProcessStartedEvent
+from ..events import (
+    CrawlAbortEvent,
+    CrawlPauseEvent,
+    CrawlResumeAndRetryEvent,
+    CrawlResumeAndSkipEvent,
+    ProcessCompletedEvent,
+    ProcessEvent,
+    ProcessStartedEvent,
+)
 
 
 class ProcessExitedBeforeReadyError(RuntimeError):
@@ -31,6 +39,29 @@ class BaseService:
 
     def __init__(self, bus: EventBus):
         self.bus = bus
+
+    async def _wait_for_process_start(self, command: ProcessEvent, timeout: float) -> ProcessStartedEvent | None:
+        # ProcessService emits exactly one direct child for startup. A failure
+        # before registration completes the command without a start. Normal
+        # completion belongs to the started event, even for an instant exit.
+        # Inspect this attempt's children before subscribing, without yielding:
+        # retries have their own command and unrelated output can fill history.
+        outcome = next(
+            (child for child in command.event_children if isinstance(child, (ProcessStartedEvent, ProcessCompletedEvent))),
+            None,
+        )
+        if outcome is None and timeout > 0:
+            outcome = await self.bus.find(
+                "*",
+                event_parent_id=command.event_id,
+                where=lambda child: isinstance(child, (ProcessStartedEvent, ProcessCompletedEvent)),
+                past=False,
+                future=timeout,
+            )
+        if isinstance(outcome, ProcessCompletedEvent) and timeout > 0:
+            # Let completion observers persist the spawn failure before cleanup.
+            await outcome.wait(timeout=timeout)
+        return outcome if isinstance(outcome, ProcessStartedEvent) else None
 
 
 async def wait_for_crawl_resume(bus: EventBus) -> bool:
