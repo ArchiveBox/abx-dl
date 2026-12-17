@@ -313,6 +313,7 @@ def test_install_event_preserves_binary_overrides_and_plugin_context(tmp_path: P
     assert opendataloader_binary.max_version is None
     assert opendataloader_request.min_version == opendataloader_binary.min_version
     assert opendataloader_request.max_version == opendataloader_binary.max_version
+    assert opendataloader_request.overrides is not None
     assert opendataloader_request.overrides["uv"]["install_args"] == opendataloader_binary.overrides["uv"]["install_args"]
     # The extension requires an exact version for its checksummed archive.
     extension = next(binary for binary in selected["archivewebpage"].config.required_binaries if binary.name == "archivewebpage")
