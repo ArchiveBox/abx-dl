@@ -360,6 +360,10 @@ PYTHON
 RUN /usr/bin/uv --no-cache pip show abx-dl | tee -a /VERSION.txt \
     && if [[ "$ABX_DL_COMMIT_HASH" =~ ^[0-9a-fA-F]{40}$ ]]; then echo "COMMIT_HASH=$ABX_DL_COMMIT_HASH" | tee -a /VERSION.txt; fi
 
+# The Python launch plan records the configured provider binaries. Set the
+# hook default before loading Python so the plan matches direct invocations.
+ENV NODE_BINARY=node
+
 # The diagnostics below do not install binaries, but they exercise both
 # check-mode and install-mode projections, whose derived cache shapes differ.
 # Stabilize once after all checks and only then take the baseline hash. The
@@ -408,10 +412,6 @@ RUN --network=none node_files="$(find /opt /usr /venv /home /root -type f -name 
     && test "$node_files" = /opt/node/bin/node \
     && test "$(node -p 'process.versions.node.split(".")[0]')" = "${NODE_VERSION%%.*}" \
     && test "$(readlink -f "$ABXPKG_LIB_DIR/env/bin/node")" = /opt/node/bin/node
-
-# Plugin installation projects this default into the cached hook environment.
-# Export it for direct hook invocations so they can reuse that projection.
-ENV NODE_BINARY=node
 
 WORKDIR /out
 # Do not declare /data/personas: an anonymous nested volume hides personas in
