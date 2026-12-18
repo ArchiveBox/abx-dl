@@ -71,7 +71,7 @@ STDOUT_POLL_INTERVAL = 0.05
 # Upper bound for polling a hook that has gone quiet; see _stream_output.
 STDOUT_IDLE_POLL_INTERVAL = 0.5
 # Local process logs and RSS guards must not queue behind archive filesystem
-# work: enough blocked rclone index appends can occupy every default worker,
+# work: enough blocked remote index appends can occupy every default worker,
 # hiding completed hook output and delaying memory enforcement. Share one
 # control worker per process, rather than creating threads for every hook.
 _PROCESS_CONTROL_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abx-process-control")

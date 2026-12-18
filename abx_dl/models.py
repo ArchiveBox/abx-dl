@@ -35,7 +35,7 @@ except importlib.metadata.PackageNotFoundError:
 
 def runtime_personas_dir(output_dir: Path, tmp_dir: Path) -> Path:
     # Hosts pass prepared local profiles through PERSONAS_DIR. Never discover
-    # them through archive-side symlinks, which become objects on rclone --links.
+    # them through archive-side symlinks, which can create extra objects on remote mounts.
     key = hashlib.sha256(str(output_dir.resolve()).encode()).hexdigest()
     return tmp_dir / "personas" / key / ".persona"
 

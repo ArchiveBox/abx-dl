@@ -79,7 +79,7 @@ def test_empty_output_cleanup_only_removes_existing_metadata_and_empty_directori
 
     assert (populated / "output.html").read_text() == "<p>Saved page</p>"
     assert not empty.exists()
-    # rclone can issue a remote request for each attempted unlink or rmdir.
+    # A network mount can issue a remote request for each attempted unlink or rmdir.
     assert sum(entry.callcount for entry in profile.getstats() if isinstance(entry.code, str) and ".rmdir>" in entry.code) == 1
     assert sum(entry.callcount for entry in profile.getstats() if isinstance(entry.code, str) and ".unlink>" in entry.code) == 0
 

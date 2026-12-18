@@ -39,7 +39,7 @@ def remove_empty_output_dirs(output_dirs: Iterable[Path]) -> None:
 
     def inspect_directory(directory: Path) -> tuple[Path, bool, bool]:
         # A missing .DS_Store can cost a remote lookup per plugin. One shallow
-        # listing also prevents rclone from trying to remove populated prefixes.
+        # listing also prevents the mount from trying to remove populated prefixes.
         try:
             if not stat.S_ISDIR(directory.lstat().st_mode):
                 return directory, False, False
@@ -70,7 +70,7 @@ def remove_empty_output_dirs(output_dirs: Iterable[Path]) -> None:
             if empty:
                 output_dir.rmdir()
         except OSError as error:
-            # rclone's NFS mount reports EIO for rmdir on a populated
+            # An NFS mount reports EIO for rmdir on a populated
             # prefix. Recheck for a concurrent write before treating that as
             # ENOTEMPTY so real I/O errors still propagate.
             if error.errno == errno.EIO and error.filename == os.fspath(output_dir):

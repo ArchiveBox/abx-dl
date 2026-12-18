@@ -303,7 +303,7 @@ class SnapshotService(BaseService):
         """Create the snapshot's plugin dirs ahead of the hooks that use them.
 
         On remote mounts each mkdir can be a synchronous object-store write
-        (rclone + B2 directory markers: median ~250ms, tail of seconds). Paid
+        (B2 directory markers: median ~250ms, tail of seconds). Paid
         inside each hook's ProcessEvent, ~60 hooks put many seconds of serial
         round trips on every snapshot's critical path. Running them here, while
         the first hooks execute, takes them off that path; a hook whose dir
@@ -315,7 +315,7 @@ class SnapshotService(BaseService):
         a parallel batch would queue ahead of the running hook's own mkdir.
         Hook-order means the next hook's dir is always the next one created.
 
-        The first listing of a new directory is a remote round trip too: rclone
+        The first listing of a new directory is a remote round trip too: the mount
         lists the object store before it serves a dir it has not listed yet
         (B2: ~85ms), and every hook lists its dir right before it spawns to
         version the files it will change. List each dir here as soon as it
