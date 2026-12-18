@@ -152,33 +152,32 @@ async def wait_for_process_ready(
             return
         returncode = started_event.subprocess.returncode
         if returncode is not None:
-            if started_event.is_background and returncode != 0:
-                stdout = _log_tail(started_event.stdout_file)
-                stderr = _log_tail(started_event.stderr_file)
-                output = "\n".join(
-                    part
-                    for part in (
-                        f"stdout:\n{stdout}" if stdout else "",
-                        f"stderr:\n{stderr}" if stderr else "",
-                    )
-                    if part
-                )
-                raise ProcessExitedBeforeReadyError(
-                    "\n".join(
-                        part
-                        for part in (
-                            f"{hook_kind} {started_event.hook_name} exited before readiness (exit code {returncode})",
-                            output,
-                            f"Logs: {started_event.stdout_file} {started_event.stderr_file}",
-                        )
-                        if part
-                    ),
-                )
-            return
-
+            if not started_event.is_background or returncode == 0:
+                return
+            failure: type[RuntimeError] = ProcessExitedBeforeReadyError
+            reason = f"exited before readiness (exit code {returncode})"
+            break
         await asyncio.sleep(0.05)
+    else:
+        failure = RuntimeError
+        reason = "did not become ready"
 
-    raise RuntimeError(f"{hook_kind} {started_event.hook_name} did not become ready")
+    # Collect diagnostics before cleanup removes the logs, including when
+    # a hook stalls without exiting or writing its first stdout record.
+    stdout = _log_tail(started_event.stdout_file)
+    stderr = _log_tail(started_event.stderr_file)
+    raise failure(
+        "\n".join(
+            part
+            for part in (
+                f"{hook_kind} {started_event.hook_name} {reason}",
+                f"stdout:\n{stdout}" if stdout else "",
+                f"stderr:\n{stderr}" if stderr else "",
+                f"Logs: {started_event.stdout_file} {started_event.stderr_file}",
+            )
+            if part
+        ),
+    )
 
 
 async def wait_for_process_completed(event: ProcessCompletedEvent | None, timeout: float | None) -> ProcessCompletedEvent | None:

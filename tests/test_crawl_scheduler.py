@@ -20,6 +20,7 @@ from abx_dl.events import (
     CrawlEvent,
     CrawlSetupEvent,
     CrawlStartEvent,
+    InstallEvent,
     MachineEvent,
     ProcessCompletedEvent,
     ProcessEvent,
@@ -28,9 +29,9 @@ from abx_dl.events import (
     SnapshotEvent,
 )
 from abx_dl.models import Snapshot, write_jsonl
-from abx_dl.orchestrator import create_bus, download, install_plugins
+from abx_dl.orchestrator import create_bus, download, get_install_plugins
 from abx_dl.services.archive_result_service import ArchiveResultService
-from abx_dl.services.binary_service import PluginBinaryEnvService
+from abx_dl.services.binary_service import PluginBinariesService, PluginBinaryEnvService
 from abx_dl.services.crawl_lifecycle_service import CrawlLifecycleService, SnapshotAttemptError
 from abx_dl.services.crawl_service import CrawlService
 from abx_dl.services.process_service import ProcessService
@@ -168,13 +169,16 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
                     service.close()
 
     async def run() -> None:
-        install_bus = create_bus(total_timeout=120.0, name=f"scheduler_install_{mode}_{tmp_path.name}")
-        try:
-            await install_plugins(catalog, config=config, output_dir=output_dir, bus=install_bus)
-        finally:
-            await install_bus.destroy(clear=False)
         PluginBinaryEnvService(bus, catalog=catalog)
         BinaryService(bus, auto_install=True)
+        PluginBinariesService(
+            bus,
+            catalog=catalog,
+            auto_install=True,
+            install_plugins=get_install_plugins(catalog),
+            output_dir=output_dir,
+            snapshot=root_snapshot,
+        )
         processes = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
         ArchiveResultService(bus, emit_jsonl=False)
         CrawlService(bus, url=root_snapshot.url, snapshot=root_snapshot, output_dir=output_dir, catalog=catalog)
@@ -190,6 +194,14 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
         )
         try:
             await bus.emit(MachineEvent(config=config, config_type="user")).now()
+            # Like download(), keep the provider environments on the crawl bus.
+            # Destroying a separate install bus loses NODE_PATH for Chrome's dependencies.
+            install = bus.emit(
+                InstallEvent(url=root_snapshot.url, snapshot_id=root_snapshot.id, output_dir=str(output_dir), event_timeout=120.0),
+            )
+            await install.now()
+            await install.wait()
+            await install.event_results_list()
             root = CrawlEvent(url=root_snapshot.url, snapshot_id=root_snapshot.id, output_dir=str(output_dir), event_timeout=120.0)
             if mode == "pre_abort":
                 await bus.emit(CrawlAbortEvent(event_parent_id=root.event_id)).now()
