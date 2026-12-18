@@ -27,21 +27,10 @@ if (( EUID == 0 )); then
     exec setpriv --reuid="$ARCHIVEBOX_USER" --regid="$target_gid" --init-groups "$0" "$@"
 fi
 
-# Create private scratch as the runtime user. Keep it off the output mount
-# when possible, and remove the disposable browser profile after the run.
-if ! scratch="$(mktemp -d "${TMPDIR:-/tmp}/abx-dl.XXXXXXXX" 2>/dev/null)"; then
-    # Hashing and output discovery already exclude .abx-dl. Never include
-    # live Chrome sockets or the working persona in captured contents.
-    mkdir -p "$DATA_DIR/.abx-dl"
-    scratch="$(mktemp -d "$DATA_DIR/.abx-dl/XXXXXXXX")"
-fi
-cleanup() {
-    rm -rf -- "$scratch"
-    if [[ "${scratch%/*}" == "$DATA_DIR/.abx-dl" ]]; then
-        rmdir "$DATA_DIR/.abx-dl" 2>/dev/null || true
-    fi
-}
-trap cleanup EXIT
+# /out may be a remote archive. Docker provides local shared memory even
+# with a read-only root, so never spill browser profiles onto the output mount.
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/abx-dl.XXXXXXXX" 2>/dev/null || mktemp -d /dev/shm/abx-dl.XXXXXXXX)"
+trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch" TMP_DIR="${TMP_DIR:-$scratch}"
 if ! mkdir -p "$PERSONAS_DIR" 2>/dev/null; then
     export PERSONAS_DIR="$scratch/personas"
