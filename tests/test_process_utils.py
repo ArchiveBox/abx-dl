@@ -16,12 +16,17 @@ def test_pid_cleanup_terminates_the_matching_real_process_without_a_shell_file(t
         command = [sys.executable, "-m", "http.server", "0", "--bind", "127.0.0.1"]
         process = await asyncio.create_subprocess_exec(
             *command,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
             start_new_session=True,
         )
         pid_file = tmp_path / "server.pid"
         try:
+            # Linux can briefly expose empty argv during exec. Wait for the real
+            # server to bind before asking the PID guard to prove its identity.
+            assert process.stdout is not None
+            assert b"Serving HTTP on" in await asyncio.wait_for(process.stdout.readline(), timeout=10)
             write_pid_file_with_mtime(pid_file, process.pid, psutil.Process(process.pid).create_time())
             identity = psutil.Process(process.pid).as_dict(attrs=["pid", "cmdline", "create_time", "status"])
             identity["pid_file_mtime"] = pid_file.stat().st_mtime
@@ -48,9 +53,17 @@ def test_pid_cleanup_terminates_the_matching_real_process_without_a_shell_file(t
 @pytest.mark.parametrize("mismatch", ["start_time", "executable", "entrypoint"])
 def test_pid_validation_uses_process_metadata_and_rejects_mismatches(tmp_path: Path, mismatch: str) -> None:
     command = [sys.executable, "-m", "http.server", "0", "--bind", "127.0.0.1"]
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        start_new_session=True,
+    )
     pid_file = tmp_path / "server.pid"
     try:
+        assert process.stdout is not None
+        assert b"Serving HTTP on" in process.stdout.readline()
         started_at = psutil.Process(process.pid).create_time()
         write_pid_file_with_mtime(pid_file, process.pid, started_at)
         assert validate_pid_file(pid_file, expected_argv=command)

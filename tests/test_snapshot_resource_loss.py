@@ -12,6 +12,7 @@ from abx_dl.config import GlobalConfig, RuntimeConfig, get_explicit_user_env
 from abx_dl.events import (
     CrawlEvent,
     CrawlStartEvent,
+    InstallEvent,
     MachineEvent,
     ProcessCompletedEvent,
     ProcessStartedEvent,
@@ -19,16 +20,16 @@ from abx_dl.events import (
     SnapshotEvent,
 )
 from abx_dl.models import Snapshot
-from abx_dl.orchestrator import create_bus, install_plugins
+from abx_dl.orchestrator import create_bus, get_install_plugins
 from abx_dl.services.archive_result_service import ArchiveResultService
-from abx_dl.services.binary_service import PluginBinaryEnvService
+from abx_dl.services.binary_service import PluginBinariesService, PluginBinaryEnvService
 from abx_dl.services.crawl_lifecycle_service import CrawlLifecycleService, SnapshotAttemptError
 from abx_dl.services.crawl_service import CrawlService
 from abx_dl.services.process_service import ProcessService
 from abx_dl.services.snapshot_service import SnapshotService
 
 
-def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Path, httpserver: HTTPServer) -> None:
+def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Path, httpserver: HTTPServer, chrome_pid_file) -> None:
     for index in range(2):
         httpserver.expect_request(f"/{index}").respond_with_data(
             f"<!doctype html><title>Queued article {index}</title>",
@@ -92,7 +93,7 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
         launch = await bus.find(ProcessStartedEvent, hook_name=hook_name, past=True, future=False)
         assert launch is not None and launch.subprocess.returncode is None
         owner = psutil.Process(launch.pid)
-        browser_pid = int((snapshot_dir / "chrome/chrome.pid").read_text())
+        browser_pid = int(chrome_pid_file(snapshot_dir).read_text())
         children = owner.children(recursive=True)
         assert browser_pid in {child.pid for child in children}
         owner.kill()
@@ -120,18 +121,27 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
     )
 
     async def run() -> None:
-        install_bus = create_bus(total_timeout=120.0, name=f"browser_install_{tmp_path.name}")
-        try:
-            await install_plugins(catalog, config=config, output_dir=output_dir, bus=install_bus)
-        finally:
-            await install_bus.destroy(clear=False)
         PluginBinaryEnvService(bus, catalog=catalog)
         BinaryService(bus, auto_install=True)
+        PluginBinariesService(
+            bus,
+            catalog=catalog,
+            auto_install=True,
+            install_plugins=get_install_plugins(catalog),
+            output_dir=output_dir,
+            snapshot=snapshot,
+        )
         processes = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
         ArchiveResultService(bus, emit_jsonl=False)
         CrawlService(bus, url=snapshot.url, snapshot=snapshot, output_dir=output_dir, catalog=catalog)
         try:
             await bus.emit(MachineEvent(config=config, config_type="user")).now()
+            # Like download(), keep the provider environments on the crawl bus.
+            # Destroying a separate install bus loses NODE_PATH for Chrome's dependencies.
+            install = bus.emit(InstallEvent(url=snapshot.url, snapshot_id=snapshot.id, output_dir=str(output_dir), event_timeout=120.0))
+            await install.now()
+            await install.wait()
+            await install.event_results_list()
             root = bus.emit(
                 CrawlEvent(url=snapshot.url, snapshot_id=snapshot.id, output_dir=str(output_dir), event_timeout=120.0),
             )

@@ -2406,6 +2406,7 @@ def test_crawl_abort_during_foreground_setup_interrupts_hook_and_stops_later_set
 
 @pytest.mark.parametrize("history_pressure", [False, True])
 def test_crawl_abort_cleans_real_chrome_process_tree_and_foreground_hook(
+    chrome_pid_file,
     tmp_path: Path,
     httpserver: HTTPServer,
     history_pressure: bool,
@@ -2468,7 +2469,7 @@ def test_crawl_abort_cleans_real_chrome_process_tree_and_foreground_hook(
         )
         assert isinstance(launch_started, ProcessStartedEvent)
         assert isinstance(tab_started, ProcessStartedEvent)
-        chrome_pid = int((output_dir / "chrome" / "chrome.pid").read_text().strip())
+        chrome_pid = int(chrome_pid_file(output_dir).read_text().strip())
         assert all(_pid_is_alive(pid) for pid in (launch_started.pid, chrome_pid, navigate_started.pid))
 
         crawl = await bus.find(CrawlEvent, past=True, future=False)
@@ -2521,9 +2522,10 @@ def test_crawl_abort_cleans_real_chrome_process_tree_and_foreground_hook(
     }
     assert not any(_pid_is_alive(pid) for pid in (launch_pid, chrome_pid, navigate_pid))
     assert not (output_dir / "chrome" / "chrome.pid").exists()
+    assert not list((tmp_path / "tmp").rglob("chrome.pid"))
 
 
-def test_real_chrome_keepalive_daemon_cleanup_preserves_child_until_adopted_cleanup(tmp_path: Path) -> None:
+def test_real_chrome_keepalive_daemon_cleanup_preserves_child_until_adopted_cleanup(tmp_path: Path, chrome_pid_file) -> None:
     plugin = PluginCatalog.discover()["chrome"]
     output_dir = tmp_path / "run"
 
@@ -2544,7 +2546,7 @@ def test_real_chrome_keepalive_daemon_cleanup_preserves_child_until_adopted_clea
             hook_name="on_CrawlSetup__90_chrome_launch.daemon.bg",
         )
         assert isinstance(first_started, ProcessStartedEvent)
-        chrome_pid = int((output_dir / "chrome" / "chrome.pid").read_text().strip())
+        chrome_pid = int(chrome_pid_file(output_dir).read_text().strip())
         assert _pid_is_alive(first_started.pid)
         assert _pid_is_alive(chrome_pid)
         keepalive_cleanup = keepalive_bus.emit(
@@ -2606,6 +2608,7 @@ def test_real_chrome_keepalive_daemon_cleanup_preserves_child_until_adopted_clea
     assert second_completed.exit_code == 0
     assert not _pid_is_alive(chrome_pid)
     assert not (output_dir / "chrome" / "chrome.pid").exists()
+    assert not list((tmp_path / "tmp").rglob("chrome.pid"))
 
 
 def test_crawl_abort_from_crawl_event_interrupts_active_setup_hook(tmp_path: Path) -> None:

@@ -1,5 +1,6 @@
 """Fixtures for test isolation — prevent config/derived file pollution across tests."""
 
+import hashlib
 import importlib
 import os
 import subprocess
@@ -113,3 +114,18 @@ def isolated_config(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory):
         os.environ.update(original_env)
         importlib.reload(config_mod)
         importlib.reload(dependencies_mod)
+
+
+@pytest.fixture
+def chrome_pid_file():
+    """Locate the owning browser for either the locked or updated Chrome plugin."""
+
+    def locate(output_dir: Path) -> Path:
+        session = (output_dir / "chrome").resolve()
+        key = hashlib.sha256(str(session).encode()).hexdigest()
+        runtime = Path(os.environ["TMP_DIR"]) / f"abx-chrome-{os.getuid()}" / key
+        # During the dependency bump, exactly one location may own the PID.
+        (marker,) = (path for path in (runtime / "chrome.pid", session / "chrome.pid") if path.is_file())
+        return marker
+
+    return locate
