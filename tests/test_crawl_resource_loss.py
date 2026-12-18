@@ -203,7 +203,16 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
                 assert failure is None
                 assert len(completed) == 2 and all(not item.error for item in completed)
                 assert len(crawl_completed) == 1 and not crawl_completed[0].error
+                # An optional daemon can exit without failing the crawl.
+                # Check both actual navigations before reading their outputs:
+                # a missing title alone loses the failing process and phase.
+                navigations = await bus.filter(ProcessCompletedEvent, hook_name="on_Snapshot__30_chrome_navigate", past=True, future=False)
+                assert len(navigations) == 2
+                for navigation in navigations:
+                    assert navigation.status == "succeeded", (navigation.url, navigation.exit_code, navigation.stderr)
                 for index in range(2):
+                    info = json.loads((output_dir / str(index) / "chrome/navigation.json").read_text())
+                    assert info["status"] == 200 and info["finalUrl"] == httpserver.url_for(f"/{index}"), info
                     assert (output_dir / str(index) / "title/title.txt").read_text().strip() == f"Queued article {index}"
                 return
             assert not (output_dir / "1").exists()
