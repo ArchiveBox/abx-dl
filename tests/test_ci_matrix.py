@@ -7,8 +7,20 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("platform, online_runners", [("linux", 0), ("linux", 1), ("linux", 4), ("linux", 5), ("macos", 5)])
-def test_ci_matrix_runs_every_file_on_linux_and_preserves_mac_coverage(tmp_path, platform, online_runners):
+@pytest.mark.parametrize(
+    "platform, online_runners, budget",
+    [
+        ("linux", 0, 0),
+        ("linux", 1, 1),
+        ("linux", 4, 4),
+        ("linux", 5, 5),
+        ("macos", 5, 5),
+        ("linux", 5, 0),
+        ("linux", 5, 2),
+        ("linux", 100, 100),
+    ],
+)
+def test_ci_matrix_runs_every_file_on_linux_and_preserves_mac_coverage(tmp_path, platform, online_runners, budget):
     root = Path(__file__).resolve().parents[1]
     workflow = (root / ".github/workflows/ci.yml").read_text()
     discovery = workflow.split("      - name: Build test matrix\n", 1)[1]
@@ -17,7 +29,13 @@ def test_ci_matrix_runs_every_file_on_linux_and_preserves_mac_coverage(tmp_path,
     subprocess.run(
         ["uv", "run", "--no-project", "python", "-c", script],
         cwd=root,
-        env={**os.environ, "CI_TEST_PLATFORM": platform, "LOCAL_CI_ONLINE_RUNNERS": str(online_runners), "GITHUB_OUTPUT": str(output)},
+        env={
+            **os.environ,
+            "CI_TEST_PLATFORM": platform,
+            "LOCAL_CI_ONLINE_RUNNERS": str(online_runners),
+            "UGNAS_CI_MAX_JOBS": str(budget),
+            "GITHUB_OUTPUT": str(output),
+        },
         check=True,
         capture_output=True,
         text=True,
@@ -38,6 +56,13 @@ def test_ci_matrix_runs_every_file_on_linux_and_preserves_mac_coverage(tmp_path,
     assert {item["os"] for item in matrix} == {"ubuntu-26.04" if platform == "linux" else "macos-15"}
     assert {item["python"] for item in matrix} == {"3.12", "3.13", "3.14"}
     local_available = platform == "linux" and online_runners > 0
-    for item in matrix:
+    durations = json.loads((root / ".github/test-durations.json").read_text())
+    seconds = [sum(durations.get(path, 60) for path in item["files"]) for item in matrix]
+    assert seconds == sorted(seconds, reverse=True)
+    # The shared selector reserves at most one wave of the shortest eligible jobs.
+    for item in reversed(matrix):
         hosted_required = any("# ci-runner: hosted" in (root / path).read_text().splitlines()[:5] for path in item["files"])
-        assert item["local"] == (local_available and not hosted_required)
+        expected_local = local_available and not hosted_required and budget > 0
+        assert item["local"] == expected_local
+        if expected_local:
+            budget -= 1

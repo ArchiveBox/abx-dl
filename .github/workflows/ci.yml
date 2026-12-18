@@ -79,6 +79,7 @@ jobs:
         uses: ArchiveBox/monorepo/.github/actions/select-ci-runner@main
         with:
           github-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          max-jobs: ${{ vars.UGNAS_CI_MAX_JOBS }}
 
       - name: Set up archivebox-proxy
         if: >-
@@ -106,6 +107,7 @@ jobs:
         env:
           CI_TEST_PLATFORM: ${{ steps.gate.outputs.platform }}
           LOCAL_CI_ONLINE_RUNNERS: ${{ steps.runner.outputs.online-runners || 0 }}
+          UGNAS_CI_MAX_JOBS: ${{ steps.runner.outputs.local-jobs || 0 }}
         run: |
           uv run --no-cache --no-project python - <<'PY'
           import json
@@ -155,6 +157,12 @@ jobs:
               return sum(durations.get(path, 60) for path in item["files"])
 
           matrix.sort(key=test_seconds, reverse=True)
+          # Match ArchiveBox and abx-plugins. Fill idle slots with the shortest
+          # eligible jobs so long captures don't queue behind busy local runners.
+          budget = int(os.environ.get("UGNAS_CI_MAX_JOBS", "0"))
+          eligible_jobs = [item for item in matrix if item["local"]]
+          for item in eligible_jobs[:max(0, len(eligible_jobs) - budget)]:
+              item["local"] = False
           for item in matrix:
               item["files_arg"] = " ".join(item["files"])
           assigned_files = [path for entry in matrix for path in entry["files"]]
