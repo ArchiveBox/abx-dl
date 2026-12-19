@@ -487,6 +487,10 @@ async def download(
 
     from .unkernel import configure
 
+    # API callers can bypass CLI validation. The guest must append results
+    # to the host snapshot instead of allocating a second identity.
+    if os.environ.get("UNKERNEL_GUEST") == "1" and snapshot is None:
+        raise ValueError("Unkernel requires an explicit snapshot")
     catalog, config = configure(catalog, config)
     ensure_default_persona_dir()
     # Hook subprocesses run with cwd set to SNAP_DIR/<plugin>, while hook env
