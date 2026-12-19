@@ -21,7 +21,7 @@ def configure(catalog: PluginCatalog, config: Mapping[str, Any] | None = None):
     else:
         assert unkernel is not None
         selected = unkernel.config.properties["UNKERNEL_PLUGINS"]["default"]
-    native = set(selected) & set(catalog)
+    native = {name.strip() for name in selected} & set(catalog)
     providers = {"claudecode", "opencode"} & set(catalog)
     suppressed = set(catalog) - native - providers if in_guest else native | providers
     plugins = {}
@@ -50,6 +50,8 @@ def configure(catalog: PluginCatalog, config: Mapping[str, Any] | None = None):
             guest_catalog = PluginCatalog({name: catalog[name] for name in native | providers})
             user_config["UNKERNEL_TIMEOUT"] = int(
                 compute_install_phase_timeout(get_install_plugins(guest_catalog), user_config)
-                + compute_phase_timeout(get_phase_hooks(guest_catalog, "Snapshot"), user_config),
+                # download() budgets setup and snapshot cleanup separately.
+                + 2 * compute_phase_timeout(get_phase_hooks(guest_catalog, "CrawlSetup"), user_config)
+                + 2 * compute_phase_timeout(get_phase_hooks(guest_catalog, "Snapshot"), user_config),
             )
     return PluginCatalog(plugins), user_config

@@ -62,6 +62,7 @@ from .models import (
     Plugin,
     PluginEnv,
     Process,
+    Snapshot,
     now_iso,
 )
 from .orchestrator import (
@@ -1483,6 +1484,8 @@ def version(ctx, quiet: bool):
 )
 @click.option("--dir", "-d", "output_dir", type=click.Path(), help="Output directory")
 @click.option("--timeout", "-t", type=int, help="Timeout in seconds")
+@click.option("--snapshot-id", hidden=True)
+@click.option("--depth", type=click.IntRange(min=0), hidden=True)
 @click.option("--snapshot-max-size", default="0", help="Maximum per-snapshot size in bytes or units like 45mb / 1gb (0 = unlimited)")
 @click.option("--disable", "disable_list", help="Comma-separated list of plugins to force-disable (overrides --plugins and --output)")
 @click.option("--dry-run", is_flag=True, help="Enable abxpkg dry-run mode and skip running snapshot hook subprocesses")
@@ -1501,6 +1504,8 @@ def dl(
     no_install: bool = False,
     debug: bool = False,
     snapshot_max_size: str = "0",
+    snapshot_id: str | None = None,
+    depth: int | None = None,
 ):
     """Download a URL using all enabled plugins.
 
@@ -1532,6 +1537,13 @@ def dl(
         abx-dl dl --no-install 'https://example.com'
     """
     catalog: PluginCatalog = ctx.obj["catalog"]
+    # The nested CLI appends to the host snapshot. Correlation metadata is
+    # opaque and cannot supply identity or the discovery depth.
+    snapshot = None
+    if os.environ.get("UNKERNEL_GUEST") == "1" or snapshot_id is not None or depth is not None:
+        if not snapshot_id or depth is None:
+            raise click.UsageError("Unkernel requires --snapshot-id and --depth")
+        snapshot = Snapshot(id=snapshot_id, depth=depth, url=url)
     selected = [p.strip() for p in plugin_list.split(",")] if plugin_list else None
     if output_types:
         prefixes = [t.strip() for entry in output_types for t in entry.split(",") if t.strip()]
@@ -1578,7 +1590,7 @@ def dl(
     crawl_setup_timeout = compute_phase_timeout(crawl_setup_hooks, user_config)
     snapshot_timeout = compute_phase_timeout(snapshot_hooks, user_config)
     selected = list(selected_catalog)
-    total_timeout = install_timeout + crawl_setup_timeout + snapshot_timeout
+    total_timeout = install_timeout + 2 * (crawl_setup_timeout + snapshot_timeout)
     total_hooks = _count_install_requests(selected_catalog) + len(crawl_setup_hooks) + len(snapshot_hooks)
     bus = create_bus(total_timeout=total_timeout)
     live_ui = LiveBusUI(
@@ -1668,6 +1680,7 @@ def dl(
                     url,
                     selected_catalog,
                     out_path,
+                    snapshot=snapshot,
                     auto_install=not no_install,
                     config=user_config,
                     emit_jsonl=not stdout_is_tty,

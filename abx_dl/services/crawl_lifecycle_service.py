@@ -246,7 +246,7 @@ class CrawlLifecycleService(BaseService):
                 url=self.url,
                 snapshot_id=self.snapshot.id,
                 output_dir=str(self.output_dir),
-                depth=0,
+                depth=self.snapshot.depth,
                 event_timeout=event.event_timeout,
                 event_handler_slow_timeout=slow_warning_timeout(event.event_timeout),
             ),
