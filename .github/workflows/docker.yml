@@ -325,6 +325,8 @@ jobs:
         if: inputs.full_tests
         shell: bash
         env:
+          # This crawl validates pdf/output.pdf even though PDF is opt-in.
+          PDF_ENABLED: "True"
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.ANTHROPIC_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           TWOCAPTCHA_API_KEY: ${{ secrets.TWOCAPTCHA_API_KEY }}
@@ -410,7 +412,7 @@ jobs:
           fi
 
           "$SCRIPT_BINARY" -q -e -c \
-            "\"${DOCKER_BINARY}\" run --rm -it --platform '${{ matrix.platform }}' ${proxy_options}--env ARCHIVEDOTORG_SAVE_URL='http://$wayback_host:${WAYBACK_PORT}/save/' --env ANTHROPIC_API_KEY --env CLAUDE_CODE_OAUTH_TOKEN --env TWOCAPTCHA_API_KEY --env AUTOTAG_ENABLED --env AUTOSUMMARY_ENABLED --env CLAUDECHROME_ENABLED --env AUTOTAG_MODEL --env AUTOSUMMARY_MODEL --env-file '${{ github.workspace }}/.github/fixtures/browser-preparation.env' --volume '$OUT_DIR:/out' --volume '$PERSONAS_DIR:/data/personas' '${{ matrix.local_tag }}' https://example.com" \
+            "\"${DOCKER_BINARY}\" run --rm -it --platform '${{ matrix.platform }}' ${proxy_options}--env ARCHIVEDOTORG_SAVE_URL='http://$wayback_host:${WAYBACK_PORT}/save/' --env ANTHROPIC_API_KEY --env CLAUDE_CODE_OAUTH_TOKEN --env TWOCAPTCHA_API_KEY --env PDF_ENABLED --env AUTOTAG_ENABLED --env AUTOSUMMARY_ENABLED --env CLAUDECHROME_ENABLED --env AUTOTAG_MODEL --env AUTOSUMMARY_MODEL --env-file '${{ github.workspace }}/.github/fixtures/browser-preparation.env' --volume '$OUT_DIR:/out' --volume '$PERSONAS_DIR:/data/personas' '${{ matrix.local_tag }}' https://example.com" \
             /dev/null 2>&1 | "$TEE_BINARY" "$OUT_DIR/crawl.log"
 
           "$SCRIPT_BINARY" -q -e -c \
