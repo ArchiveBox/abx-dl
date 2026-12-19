@@ -1,12 +1,14 @@
 """Shared crawl lifecycle event sequencing."""
 
 from collections.abc import Awaitable, Callable
+from contextlib import ExitStack
 from inspect import isawaitable
 from pathlib import Path
 from typing import ClassVar
 import traceback
 
 from abxbus import BaseEvent, EventBus
+from abxpkg.binary_service import BinaryEvent
 
 from ..events import (
     CrawlAbortEvent,
@@ -15,6 +17,7 @@ from ..events import (
     CrawlEvent,
     CrawlStartEvent,
     CrawlSetupEvent,
+    MachineEvent,
     ProcessCompletedEvent,
     ProcessStartedEvent,
     SnapshotCompletedEvent,
@@ -111,7 +114,14 @@ class CrawlLifecycleService(BaseService):
         self._failed_snapshots[event.event_id] = {}
         self._failed_setup_hooks[event.event_id] = set()
         try:
-            await self._run_root_crawl_event(event)
+            # A large parser can evict the install phase before the next
+            # snapshot. Hooks still need the machine config and provider env,
+            # including each binary's parent request to compute its env delta.
+            with ExitStack() as retained:
+                for fact in self.bus.event_history.values():
+                    if isinstance(fact, (BinaryEvent, MachineEvent)):
+                        retained.enter_context(self.bus.event_history.retain(fact))
+                await self._run_root_crawl_event(event)
         finally:
             self._active_crawl_event_ids.discard(event.event_id)
             self._completed_crawl_event_ids.add(event.event_id)
