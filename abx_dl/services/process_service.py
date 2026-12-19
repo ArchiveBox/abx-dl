@@ -467,6 +467,9 @@ class ProcessService(BaseService):
     ]
 
     shared_file: Callable[[dict[str, str], Path], bool] | None = None
+    # Embedders can consume bulk records from disk. This only selects live
+    # events: the process log and ProcessCompletedEvent retain every line.
+    stdout_filter: Callable[[str], bool] | None = None
 
     def __init__(
         self,
@@ -1621,6 +1624,15 @@ class ProcessService(BaseService):
             lines = ["".join(lines)]
         for line in lines:
             stripped = line if event_class is ProcessStderrEvent else line.strip()
+            # Background stdout is also a readiness signal. Always deliver it,
+            # even when the owning application filters foreground records.
+            if (
+                event_class is ProcessStdoutEvent
+                and not event.is_background
+                and self.stdout_filter is not None
+                and not self.stdout_filter(stripped)
+            ):
+                continue
             try:
                 # Background readers can outlive the handler that spawned them.
                 # Emit on the owning bus with explicit ancestry rather than using

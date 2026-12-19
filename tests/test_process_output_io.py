@@ -346,3 +346,41 @@ def test_cancellation_during_real_index_write_preserves_finished_hook(tmp_path: 
     record = json.loads(persisted[0])
     assert record["exit_code"] == 0
     assert record["status"] == "succeeded"
+
+
+def test_foreground_stdout_filter_preserves_parser_output(tmp_path: Path):
+    """An embedder consuming urls.jsonl can omit duplicate live events without losing the process log."""
+    from abx_dl.execution import execute_hook
+
+    hook = PluginCatalog.discover()["parse_txt_urls"].filter_hooks("Snapshot")[0]
+    source = tmp_path / "input.txt"
+    urls = {"https://archivebox.io/", "https://github.com/ArchiveBox/ArchiveBox"}
+    source.write_text("\n".join(sorted(urls)))
+    output = tmp_path / "snapshot" / hook.plugin_name
+    output.mkdir(parents=True)
+
+    async def run():
+        bus = create_bus(total_timeout=20.0, name=f"parser_output_{tmp_path.name}")
+        service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
+        service.stdout_filter = lambda line: not line.startswith("{") or json.loads(line).get("type") != "Snapshot"
+        try:
+            completed = await execute_hook(
+                hook,
+                output_dir=output,
+                env={**os.environ, "SNAP_DIR": str(output.parent), "TMP_DIR": str(tmp_path / "runtime")},
+                arguments={"url": source.as_uri()},
+                bus=bus,
+                attach_process_service=False,
+            )
+            await bus.wait_until_idle()
+            assert completed.exit_code == 0
+            streamed = await bus.filter(ProcessStdoutEvent, past=True, future=False)
+            records = [json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")]
+            assert {record["url"] for record in records if record["type"] == "Snapshot"} == urls
+            assert {json.loads(line)["url"] for line in (output / "urls.jsonl").read_text().splitlines()} == urls
+            assert any(event.line.startswith("parsing ") for event in streamed)
+            assert [json.loads(event.line)["type"] for event in streamed if event.line.startswith("{")] == ["ArchiveResult"]
+        finally:
+            await bus.destroy(clear=True)
+
+    asyncio.run(run())
