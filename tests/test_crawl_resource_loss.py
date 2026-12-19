@@ -89,12 +89,20 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
                 snapshot_cleanup_phase_timeout=60.0,
             )
             admitted.append(snapshot.id)
+            loss = None
             try:
                 attempt = event.emit(
                     SnapshotEvent(url=snapshot.url, snapshot_id=snapshot.id, output_dir=str(snapshot_dir), event_timeout=60.0),
                 )
+                # Browser setup has its own lifecycle and can outlast the navigation
+                # observer on a cold runner. Arm it only for the first admitted
+                # snapshot, just as we do for a snapshot-scoped browser.
+                if index == 0 and loss_phase == "during_snapshot":
+                    loss = asyncio.create_task(lose_owned_browser(attempt))
                 await attempt.now()
                 await attempt.wait()
+                if loss is not None:
+                    await loss
                 terminal = await bus.find(SnapshotCompletedEvent, child_of=attempt, past=True, future=False)
                 assert terminal is not None
                 await terminal.wait()
@@ -102,6 +110,9 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
                 if not terminal.error:
                     await attempt.event_results_list()
             finally:
+                if loss is not None and not loss.done():
+                    loss.cancel()
+                    await asyncio.gather(loss, return_exceptions=True)
                 service.close()
 
     lifecycle = CrawlLifecycleService(
@@ -115,12 +126,19 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
         run_snapshots=run_snapshots,
     )
 
-    async def lose_owned_browser() -> None:
+    async def lose_owned_browser(attempt: SnapshotEvent | None = None) -> None:
         # A real navigation can start only after the shared browser published
         # readiness. Kill its actual owning daemon/tree, as an RSS guard would;
         # never touch a browser found through a global process-name search.
         if loss_phase == "during_snapshot":
-            navigation = await bus.find(ProcessStartedEvent, hook_name="on_Snapshot__30_chrome_navigate", past=True, future=30.0)
+            assert attempt is not None
+            navigation = await bus.find(
+                ProcessStartedEvent,
+                child_of=attempt,
+                hook_name="on_Snapshot__30_chrome_navigate",
+                past=True,
+                future=30.0,
+            )
             assert navigation is not None and navigation.subprocess.returncode is None
         launch = await bus.find(ProcessStartedEvent, hook_name=launch_hook, past=True, future=False)
         assert launch is not None and launch.pid and launch.subprocess.returncode is None
@@ -165,7 +183,6 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
         CrawlService(bus, url=root_snapshot.url, snapshot=root_snapshot, output_dir=output_dir, catalog=catalog)
         if loss_phase == "before_admission":
             bus.on(CrawlSetupEvent, lose_ready_browser_before_admission)
-        loss = None
         try:
             await bus.emit(MachineEvent(config=config, config_type="user")).now()
             # Like download(), keep the provider environments on the crawl bus.
@@ -176,15 +193,11 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
             await install.now()
             await install.wait()
             await install.event_results_list()
-            if loss_phase == "during_snapshot":
-                loss = asyncio.create_task(lose_owned_browser())
             root = bus.emit(
                 CrawlEvent(url=root_snapshot.url, snapshot_id=root_snapshot.id, output_dir=str(output_dir), event_timeout=120.0),
             )
             await root.now()
             await root.wait()
-            if loss is not None:
-                await loss
             failure = None
             try:
                 await root.event_results_list()
@@ -251,9 +264,6 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
             assert launch.hook_name in crawl_completed[0].error
             assert failure is not None and launch.hook_name in str(failure)
         finally:
-            if loss is not None and not loss.done():
-                loss.cancel()
-                await asyncio.gather(loss, return_exceptions=True)
             await processes.stop()
             await bus.destroy(clear=False)
 
