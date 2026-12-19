@@ -1543,7 +1543,12 @@ def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_pat
     assert {event.hook_name for event in process_events}.isdisjoint(hook.name for hook in plugin.hooks if hook != selected_hook)
 
 
-def test_snapshot_creates_runnable_plugin_output_dirs_before_first_hook_finishes(tmp_path: Path, httpserver: HTTPServer) -> None:
+@pytest.mark.parametrize("disabled", [{"PARSE_RSS_URLS_ENABLED": False}, {"USE_PARSE_RSS_URLS": "false"}])
+def test_snapshot_creates_runnable_plugin_output_dirs_before_first_hook_finishes(
+    tmp_path: Path,
+    httpserver: HTTPServer,
+    disabled: dict[str, bool | str],
+) -> None:
     httpserver.expect_request("/no-links").respond_with_data("No links here.", content_type="text/plain")
     output_dir = tmp_path / "capture"
     selected_plugins = ["parse_html_urls", "parse_txt_urls", "parse_rss_urls", "parse_jsonl_urls"]
@@ -1567,7 +1572,7 @@ def test_snapshot_creates_runnable_plugin_output_dirs_before_first_hook_finishes
         PluginCatalog.discover(),
         output_dir,
         selected_plugins=selected_plugins,
-        config_overrides={"PARSE_RSS_URLS_ENABLED": False},
+        config_overrides=disabled,
         emit_jsonl=False,
         interactive_tty=False,
         bus=bus,

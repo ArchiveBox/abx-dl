@@ -304,6 +304,29 @@ class SnapshotService(BaseService):
             return None
         return plugin_config
 
+    async def _should_create_output_dir(self, plugin: Plugin, hook: Hook) -> bool:
+        # Preparing directories only needs the enable switch. Building the
+        # whole environment here reads chrome/browser.json once per hook
+        # before the first one can even start. Resolve it at execution time
+        # so later hooks see the browser identity published by earlier ones.
+        key = plugin.enabled_key
+        prop = plugin.config.properties.get(key, {})
+        user = self.config.user
+        if user.DRY_RUN:
+            return False
+        enabled = user[key] if key in user else prop.get("default")
+        if (
+            isinstance(enabled, bool)
+            and prop.get("type") == "boolean"
+            and "x-fallback" not in prop
+            and key not in self.config.derived
+            and key not in os.environ
+            and not any(alias in user or alias in self.config.derived or alias in os.environ for alias in prop.get("x-aliases", ()))
+        ):
+            return enabled
+        # Aliases, string coercion and overrides need the normal resolver.
+        return await self._runnable_hook_config(plugin, hook) is not None
+
     async def _create_plugin_output_dirs(
         self,
         plugin_output_dirs: list[Path],
@@ -764,7 +787,7 @@ class SnapshotService(BaseService):
             # unused by an abort or size limit are removed by final cleanup.
             plugin_output_dirs: dict[Path, None] = {}
             for plugin, hook in self.hooks:
-                if await self._runnable_hook_config(plugin, hook) is None:
+                if not await self._should_create_output_dir(plugin, hook):
                     continue
                 # Preserve speculative mkdir for a known matching hook, but
                 # decide from the current navigation's own completed output.
