@@ -115,7 +115,7 @@ class RequiredBinary(BaseModel):
 class SnapshotInputURLPattern(BaseModel):
     navigation_file: str
     scheme: Literal["http", "https"]
-    domain: str
+    domain: str | list[str] = Field(min_length=1)
     noresults: str
 
     @field_validator("navigation_file")

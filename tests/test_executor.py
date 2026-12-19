@@ -37,7 +37,7 @@ from abx_dl.events import (
 )
 from abx_dl.execution import build_hook_args, execute_hook, iter_plugin_command
 from abx_dl.catalog import PluginCatalog, PluginConfigResolver
-from abx_dl.models import Hook, PluginCommand, Snapshot
+from abx_dl.models import Hook, PluginCommand, Snapshot, SnapshotInputURLPattern
 from abx_dl.orchestrator import create_bus, download as execute_download, install_plugins, parse_input
 from abx_dl.process_utils import validate_pid_file
 from abx_dl.services.archive_result_service import ArchiveResultService
@@ -46,7 +46,7 @@ from abx_dl.services.base import wait_for_process_ready
 from abx_dl.services.crawl_service import CrawlService
 from abx_dl.services.crawl_lifecycle_service import SnapshotAttemptError
 from abx_dl.services.process_service import ProcessService, _process_command
-from abx_dl.services.snapshot_service import SnapshotService
+from abx_dl.services.snapshot_service import SnapshotService, _matches_input_url
 from abxpkg.binary_service import BinaryEvent, BinaryRequestEvent, BinaryService
 from pytest_httpserver import HTTPServer
 from werkzeug import Response
@@ -3020,6 +3020,23 @@ def test_noresults_cleanup_removes_only_empty_plugin_directories(
             assert list(plugin_dir.iterdir()) == [plugin_dir / "previous.bin"]
         else:
             assert not plugin_dir.exists()
+
+
+def test_snapshot_input_url_patterns_recognize_alternate_provider_domains() -> None:
+    # A short link may land on a different host. Only a definitive mismatch
+    # on every candidate permits skipping the original provider hook.
+    pattern = SnapshotInputURLPattern(
+        navigation_file="chrome/navigation.json",
+        domain=["we.tl", "wetransfer.com"],
+        scheme="https",
+        noresults="Not a WeTransfer download",
+    )
+    assert _matches_input_url("https://we.tl/", pattern) is True
+    assert _matches_input_url("https://www.wetransfer.com/", pattern) is True
+    assert _matches_input_url("https://news.ycombinator.com/", pattern) is False
+    assert _matches_input_url("https://notwetransfer.com/", pattern) is False
+    assert _matches_input_url("http://we.tl/", pattern) is False
+    assert _matches_input_url("about:blank", pattern) is None
 
 
 @pytest.mark.parametrize("navigation", ["fresh", "overwritten", "unknown", "retained-output"])

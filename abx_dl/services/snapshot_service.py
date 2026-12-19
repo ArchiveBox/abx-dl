@@ -85,7 +85,10 @@ def _matches_input_url(url: str, pattern: SnapshotInputURLPattern) -> bool | Non
         re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) and not label.startswith("xn--") for label in labels
     ):
         return None
-    return parsed.scheme == pattern.scheme and (host == pattern.domain or host.endswith("." + pattern.domain))
+    # Some providers have separate sharing, regional or document domains.
+    # Match on label boundaries so lookalike suffixes cannot qualify.
+    domains = [pattern.domain] if isinstance(pattern.domain, str) else pattern.domain
+    return parsed.scheme == pattern.scheme and any(host == domain or host.endswith("." + domain) for domain in domains)
 
 
 def _read_input_urls(source: Path, requested_url: str) -> tuple[str, ...] | None:
