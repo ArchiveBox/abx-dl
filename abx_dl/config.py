@@ -502,7 +502,7 @@ def get_required_binary_requests(
     derived_overrides: GlobalConfig | Mapping[str, Any] | None = None,
     run_output_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Hydrate one plugin's ``required_binaries`` into BinaryRequest payloads."""
+    """Hydrate one plugin's ``binaries`` into BinaryRequest payloads."""
     if not binaries:
         return []
     plugin_config = _load_plugin_config_model(

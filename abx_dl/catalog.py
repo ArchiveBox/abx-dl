@@ -68,7 +68,33 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
     # instead of discarding it in Path.glob and stat'ing every hook again in
     # each CLI/server process. is_file still follows symlinks, and access still
     # checks execute permission before a hook enters the catalog.
-    with os.scandir(plugin_dir) as entries:
+    hooks = plugin_dir / "hooks"
+    if config_text is None and not hooks.is_dir() and not (plugin_dir / "commands").is_dir():
+        # A collection template alone is a complete server plugin.
+        if str(runtime or os.environ.get("ABX_RUNTIME") or "abx-dl").strip().lower() != "archivebox":
+            return None
+        if not any(
+            (plugin_dir / part).exists()
+            for part in (
+                "templates",
+                "apps.py",
+                "urls.py",
+                "replay",
+                "services.py",
+                "asgi.py",
+                "static",
+                "api.py",
+                "cli.py",
+                "telemetry.py",
+            )
+        ):
+            return None
+        plugin.config.x_auto_run = False
+    if not hooks.is_dir():
+        return plugin
+    if hooks.resolve().parent != plugin_dir.resolve():
+        return plugin
+    with os.scandir(hooks) as entries:
         for entry in entries:
             if not entry.name.startswith("on_") or not entry.is_file() or not os.access(entry.path, os.X_OK):
                 continue
@@ -300,25 +326,17 @@ class PluginCatalog(Mapping[str, Plugin]):
         return template if template.is_file() else None
 
     def command(self, plugin_name: str, command_name: str) -> PluginCommand | None:
-        """Resolve one manifest-declared executable without interpreting it."""
+        """Resolve a single executable by name, confined to its commands directory."""
+        if not command_name or not command_name.replace("-", "_").isidentifier():
+            return None
         plugin = self.plugins[plugin_name]
-        command = plugin.config.commands.get(command_name)
-        if not command:
+        root = plugin.path / "commands"
+        path = (root / command_name).resolve()
+        if not path.is_file() or not os.access(path, os.X_OK):
             return None
-        plugin_root = plugin.path.resolve()
-        command_path = (plugin_root / command[0]).resolve()
-        try:
-            command_path.relative_to(plugin_root)
-        except ValueError:
+        if path.parent != root.resolve() or root.resolve().parent != plugin.path.resolve():
             return None
-        if not command_path.is_file() or not command_path.stat().st_mode & 0o111:
-            return None
-        return PluginCommand(
-            name=command_name,
-            plugin_name=plugin_name,
-            path=command_path,
-            args=list(command[1:]),
-        )
+        return PluginCommand(name=command_name, plugin_name=plugin_name, path=path)
 
     def find_command(self, command_name: str) -> PluginCommand:
         """Resolve a shared capability only when exactly one plugin provides it."""

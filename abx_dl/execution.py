@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from .models import Hook, PluginCommand
 
-# Manifest commands use subprocesses directly. Loading their helper must not
+# Plugin commands use subprocesses directly. Loading their helper must not
 # initialize the event bus and every capture service before a command runs.
 if TYPE_CHECKING:
     from abxbus import EventBus
@@ -77,7 +77,7 @@ def iter_plugin_command(
 ) -> Generator[str]:
     """Run a plugin-owned command and yield its stdout lines.
 
-    Commands are black-box executables declared by plugin manifests. The
+    Commands are black-box executables under commands/. The
     caller owns the meaning of their arguments and output; abx-dl only applies
     the shared standalone CLI encoding and subprocess lifecycle.
     """
@@ -90,7 +90,7 @@ def iter_plugin_command(
         input_file.seek(0)
         proc = subprocess.Popen(
             argv,
-            cwd=str(cwd or command.path.parent),
+            cwd=str(cwd or command.path.parent.parent),
             env=plugin_process_env(argv[0], env),
             stdin=input_file,
             stdout=subprocess.PIPE,

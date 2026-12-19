@@ -16,7 +16,7 @@ Core Renames
 - `BinaryEvent` -> `BinaryRequestEvent`
 - `BinaryEvent` -> `BinaryEvent`
 - `on_Binary__*` -> `on_BinaryRequest__*`
-- `config.json > required_binaries` + `InstallEvent` power explicit install operations
+- `config.json > binaries` + `InstallEvent` power explicit install operations
 - `on_Crawl__{setup|launch|config|wait|start|...}` -> `on_CrawlSetup__*`
 - keep all `on_Snapshot__*` unchanged
 - remove `archivebox://install`
