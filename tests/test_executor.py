@@ -3022,6 +3022,42 @@ def test_noresults_cleanup_removes_only_empty_plugin_directories(
             assert not plugin_dir.exists()
 
 
+def test_snapshot_input_url_patterns_use_final_document_on_http_error(tmp_path: Path, httpserver: HTTPServer) -> None:
+    httpserver.expect_request("/removed").respond_with_data("<html><title>Removed</title></html>", status=404, content_type="text/html")
+    httpserver.expect_request("/favicon.ico").respond_with_data("", status=404)
+    url = httpserver.url_for("/removed")
+    output_dir = tmp_path / "capture"
+    bus = create_bus(total_timeout=120.0, name=f"navigation_http_error_{tmp_path.name}")
+    navigation = []
+
+    # Chrome removes its session markers during cleanup. Read the same fresh
+    # document as the provider hooks while this tab is still open.
+    def record_navigation(event: ProcessCompletedEvent) -> None:
+        if event.hook_name == "on_Snapshot__30_chrome_navigate":
+            document = json.loads((output_dir / "chrome/navigation.json").read_text())
+            navigation.append((event.exit_code, document["status"], document["finalUrl"]))
+
+    bus.on(ProcessCompletedEvent, record_navigation)
+    results = _run_download(
+        url,
+        PluginCatalog.discover().select(["chrome", "figma"]),
+        output_dir,
+        config_overrides={"CHROME_HEADLESS": True},
+        auto_install=True,
+        emit_jsonl=False,
+        bus=bus,
+    )
+
+    assert navigation == [(1, 404, url)]
+    navigated = [result for result in results if result.hook_name == "on_Snapshot__30_chrome_navigate"]
+    assert navigated and all(result.status == "failed" for result in navigated)
+    (provider,) = (result for result in results if result.plugin == "figma")
+    assert (provider.status, provider.output_str) == ("noresults", "Not a Figma document")
+    records = list(map(json.loads, (output_dir / "index.jsonl").read_text().splitlines()))
+    assert any(row.get("type") == "ArchiveResult" and row.get("id") == provider.id for row in records)
+    assert not any(row.get("type") == "Process" and row.get("plugin") == "figma" for row in records)
+
+
 def test_snapshot_input_url_patterns_recognize_alternate_provider_domains() -> None:
     # A short link may land on a different host. Only a definitive mismatch
     # on every candidate permits skipping the original provider hook.

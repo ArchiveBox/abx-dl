@@ -91,7 +91,7 @@ def _matches_input_url(url: str, pattern: SnapshotInputURLPattern) -> bool | Non
     return parsed.scheme == pattern.scheme and any(host == domain or host.endswith("." + domain) for domain in domains)
 
 
-def _read_input_urls(source: Path, requested_url: str) -> tuple[str, ...] | None:
+def _read_input_urls(source: Path, requested_url: str, exit_code: int) -> tuple[str, ...] | None:
     try:
         with open(source, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
@@ -104,6 +104,13 @@ def _read_input_urls(source: Path, requested_url: str) -> tuple[str, ...] | None
         return None
     if not isinstance(nav, dict):
         return None
+    if exit_code != 0:
+        # Chrome exits 1 for HTTP errors even after the final document settled.
+        # Providers use this same final URL. A partial pageUrl after a transport
+        # error cannot establish that a redirect to a provider never happened.
+        status = nav.get("status")
+        if exit_code != 1 or not isinstance(status, int) or not 400 <= status < 600 or not nav.get("finalUrl"):
+            return None
     initial_url = nav.get("url")
     final_url = nav.get("finalUrl") or nav.get("pageUrl")
     if not (isinstance(initial_url, str) and initial_url and isinstance(final_url, str) and final_url):
@@ -417,7 +424,7 @@ class SnapshotService(BaseService):
         patterns: _SnapshotInputURLPatterns,
         stop: asyncio.Event,
     ) -> None:
-        if not patterns.by_file or completed.cancelled or completed.exit_code != 0:
+        if not patterns.by_file or completed.cancelled:
             return
         source_dir = Path(completed.output_dir)
         matching_dirs: dict[Path, None] = {}
@@ -428,7 +435,7 @@ class SnapshotService(BaseService):
             candidates = patterns.by_file.pop(source, ())
             if not candidates:
                 continue
-            urls = await asyncio.to_thread(_read_input_urls, source, self.url)
+            urls = await asyncio.to_thread(_read_input_urls, source, self.url, completed.exit_code)
             if urls is None:
                 continue
             for plugin_name, hook_name, pattern in candidates:
