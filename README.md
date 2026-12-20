@@ -52,7 +52,7 @@ exec >stdout.log 2>stderr.log
 -->
 <!--pytest-codeblocks:cont-->
 ```bash
-abx-dl --plugins=wget,title,screenshot,pdf,readability 'https://example.com'
+PDF_ENABLED=True abx-dl --plugins=wget,title,screenshot,pdf,readability 'https://example.com'
 ```
 
 <!--pytest-codeblocks:cont-->
@@ -345,7 +345,7 @@ abx-dl --output=html,pdf,video/ 'https://example.com'
 abx-dl -o text -o image -o mp4 'https://example.com'
 
 # Limit work to a subset of plugins by name:
-abx-dl --plugins=wget,title,screenshot,pdf 'https://example.com'
+PDF_ENABLED=True abx-dl --plugins=wget,title,screenshot,pdf 'https://example.com'
 
 # Skip auto-installing missing dependencies (emit warnings instead):
 abx-dl --no-install 'https://example.com'
