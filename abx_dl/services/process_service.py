@@ -1040,9 +1040,11 @@ class ProcessService(BaseService):
                 # look like work from a finished handler, which abxbus rejects.
                 # Stdout/completion events carry their parent ID explicitly.
                 completion_task = asyncio.create_task(completion, context=contextvars.Context())
+                started_event._completion_task = completion_task
                 self._background_completion_tasks.add(completion_task)
 
                 def forget_background_completion(task: asyncio.Task[Process | None]) -> None:
+                    started_event._completion_task = None
                     self._background_completion_tasks.discard(task)
                     try:
                         task.result()

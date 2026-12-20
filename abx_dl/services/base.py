@@ -186,3 +186,21 @@ async def wait_for_process_completed(event: ProcessCompletedEvent | None, timeou
     await event.wait(timeout=timeout)
     await event.event_results_list()
     return event
+
+
+async def wait_for_stopped_process(bus: EventBus, started: ProcessStartedEvent, timeout: float) -> None:
+    # SIGTERM grace bounds the subprocess. Once it has exited, its owner
+    # may still be draining stdout and inventorying files on a remote mount.
+    # Join that exact task under the enclosing cleanup deadline. Shield it
+    # so cancelling cleanup cannot interrupt persistence or its consumers.
+    task = started._completion_task
+    if started.subprocess.returncode is not None and task is not None:
+        await asyncio.shield(task)
+        return
+
+    # Already settled attempts and processes still shutting down use the
+    # recorded completion. Never infer success from an exit code alone.
+    completed = await bus.find(ProcessCompletedEvent, event_parent_id=started.event_id, past=True, future=timeout)
+    if completed is None:
+        raise RuntimeError(f"Background hook {started.hook_name} did not complete")
+    await wait_for_process_completed(completed, timeout)

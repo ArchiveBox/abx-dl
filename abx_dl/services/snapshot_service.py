@@ -47,6 +47,7 @@ from .base import (
     wait_for_process_completed,
     wait_for_process_ready,
     wait_for_process_start,
+    wait_for_stopped_process,
 )
 from .binary_service import build_plugin_process_env
 
@@ -1034,15 +1035,7 @@ class SnapshotService(BaseService):
                 except Exception as error:
                     cleanup_errors.append(error)
                 try:
-                    completed = await self.bus.find(
-                        ProcessCompletedEvent,
-                        event_parent_id=started_process.event_id,
-                        past=True,
-                        future=grace + 10.0,
-                    )
-                    if completed is None:
-                        raise RuntimeError(f"Background hook {process_event.hook_name} did not complete")
-                    await wait_for_process_completed(completed, grace + 10.0)
+                    await wait_for_stopped_process(self.bus, started_process, grace + 10.0)
                 except Exception as error:
                     cleanup_errors.append(error)
 

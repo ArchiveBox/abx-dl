@@ -50,7 +50,7 @@ from typing import Any, Literal
 from abxbus import BaseEvent, EventConcurrencyMode, EventHandlerConcurrencyMode
 from pydantic import ConfigDict, Field, PrivateAttr
 
-from .models import Snapshot
+from .models import Process, Snapshot
 from .output_files import OutputFile
 
 
@@ -328,6 +328,9 @@ class ProcessStartedEvent(BaseEvent):
     # Runtime-only barrier: an interrupted startup is neither readiness failure
     # nor permission to advance. Wait until skip is recorded or retry is ready.
     interruption_done: asyncio.Event | None = Field(default=None, exclude=True, repr=False)
+    # The process can exit before the service has inventoried its files.
+    # Only this attempt owns that work. Never serialize a running task.
+    _completion_task: asyncio.Task[Process | None] | None = PrivateAttr(default=None)
     subprocess: asyncio.subprocess.Process = Field(exclude=True, repr=False)
     stdout_file: Path = Field(exclude=True, repr=False)
     stderr_file: Path = Field(exclude=True, repr=False)

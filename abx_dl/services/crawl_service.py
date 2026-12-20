@@ -24,7 +24,14 @@ from ..events import (
 from ..models import Snapshot
 from ..models import Hook, Plugin
 from ..output_files import remove_empty_output_dirs
-from .base import BaseService, wait_for_crawl_resume, wait_for_process_completed, wait_for_process_ready, wait_for_process_start
+from .base import (
+    BaseService,
+    wait_for_crawl_resume,
+    wait_for_process_completed,
+    wait_for_process_ready,
+    wait_for_process_start,
+    wait_for_stopped_process,
+)
 from .binary_service import build_plugin_process_env
 
 
@@ -331,25 +338,9 @@ class CrawlService(BaseService):
 
         # await the final handling of any ProcessCompletedEvent listeners
         if started_processes:
-            completion_waiters = []
-            for process_event, started_process in started_processes:
-                try:
-                    completed = await self.bus.find(
-                        ProcessCompletedEvent,
-                        event_parent_id=started_process.event_id,
-                        past=True,
-                        future=float(process_event.timeout) + 10.0,
-                    )
-                    if completed is None:
-                        raise RuntimeError(f"Background hook {process_event.hook_name} did not complete")
-                    completion_waiters.append(
-                        wait_for_process_completed(
-                            completed,
-                            float(process_event.timeout) + 10.0,
-                        ),
-                    )
-                except Exception as error:
-                    cleanup_errors.append(error)
+            completion_waiters = [
+                wait_for_stopped_process(self.bus, started, float(process.timeout) + 10.0) for process, started in started_processes
+            ]
             completion_results = await asyncio.gather(*completion_waiters, return_exceptions=True)
             for result in completion_results:
                 if isinstance(result, Exception):
