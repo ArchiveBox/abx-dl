@@ -1,0 +1,27 @@
+tests/test_snapshot_resource_loss.py
+  s_0639e646f52d3b::t_5e1280d6c01974 38,161
+tests/test_cli.py
+  s_0639e646f52d3b::t_5e1280d6c01974 1851,1854-1855
+tests/test_hook_inputs.py
+  s_0639e646f52d3b::t_24de3e870e1672 56
+  s_0639e646f52d3b::t_5e1280d6c01974 46-47,70
+abx_dl/services/snapshot_service.py
+  s_0639e646f52d3b::t_24de3e870e1672 289-291,813,947
+  s_0639e646f52d3b::t_118debb7fda154 685,687-688,810-812,814
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b5144e9cf199578d690a0f8eb6c9053881a7a25a",
+  "prompts": {},
+  "sessions": {
+    "s_0639e646f52d3b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28d79-8d39-7e10-a28f-34f1529b0b61",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
