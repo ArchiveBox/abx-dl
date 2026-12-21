@@ -207,11 +207,18 @@ jobs:
         if: contains(matrix.files, 'tests/test_search_command_lifecycle.py')
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install search_backend_ripgrep
 
-      # On a cold runner the Chromium download can consume the entire capture
-      # deadline before the memory guard has a browser process to observe.
-      - name: Install Chrome for memory guard tests
-        if: contains(matrix.files, 'tests/test_process_memory.py')
-        run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome title
+      # These tests must reach a running browser before stopping it. Keep the
+      # real install outside navigation deadlines. A hosted xdist worker would
+      # switch to a new binary root, repeating the cold install mid-test.
+      - name: Install Chrome for browser lifecycle tests
+        if: >-
+          contains(matrix.files, 'tests/test_process_memory.py') ||
+          contains(matrix.files, 'tests/test_cleanup_failures.py') ||
+          contains(matrix.files, 'tests/test_snapshot_resource_loss.py') ||
+          contains(matrix.files, 'tests/test_crawl_resource_loss.py')
+        run: |
+          $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome title
+          echo "PYTEST_WORKERS=0" >> "$GITHUB_ENV"
 
       # The interrupt test sends a signal to a running navigation hook and the
       # DOM test exercises four browser clients. Install them before either
@@ -221,7 +228,7 @@ jobs:
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome browserharness playwright puppeteer stagehand dom
 
       - name: Run repo test suite
-        run: $UV_BINARY run --no-cache --no-sync --no-sources pytest -q -n 2 --durations=20 ${{ matrix.files_arg }}
+        run: $UV_BINARY run --no-cache --no-sync --no-sources pytest -q -n "${PYTEST_WORKERS:-2}" --durations=20 ${{ matrix.files_arg }}
 
   test-all:
     if: inputs.platform == 'linux'
