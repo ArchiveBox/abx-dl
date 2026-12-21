@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 from typing import ClassVar
+from weakref import WeakKeyDictionary
 from collections.abc import Awaitable, Callable
 
 from abxbus import BaseEvent, EventBus
@@ -41,6 +42,9 @@ class BaseService:
         self.bus = bus
 
 
+_last_running_event: WeakKeyDictionary[EventBus, str] = WeakKeyDictionary()
+
+
 async def wait_for_crawl_resume(bus: EventBus) -> bool:
     """Gate scheduling on outer-runner intent; return True for whole-crawl abort.
 
@@ -52,10 +56,14 @@ async def wait_for_crawl_resume(bus: EventBus) -> bool:
     """
     while True:
         control = None
-        # Hook output can fill a 100,000-event history. Read one stable snapshot
-        # in emission order, rejecting unrelated types without full bus filters
-        # or repeated copies. Creation timestamps need not match emission order.
-        for event in reversed(list(bus.event_history.values())):
+        # Every hook checks this gate repeatedly. Once a prefix is known to be
+        # running, only later emissions can pause or abort it. An evicted cursor
+        # naturally falls back to reading the whole retained history.
+        previous = _last_running_event.get(bus)
+        latest = next(reversed(bus.event_history), None)
+        for event in reversed(bus.event_history.values()):
+            if event.event_id == previous:
+                break
             # Abort stays terminal even if a later Ctrl+C or resume was emitted.
             if event.event_type == "CrawlAbortEvent":
                 return True
@@ -63,6 +71,8 @@ async def wait_for_crawl_resume(bus: EventBus) -> bool:
                 if isinstance(event, (CrawlPauseEvent, CrawlResumeAndRetryEvent, CrawlResumeAndSkipEvent)):
                     control = event
         if not isinstance(control, CrawlPauseEvent):
+            if latest is not None:
+                _last_running_event[bus] = latest
             return False
         # find() accepts exact event names or "*", not glob patterns. Once
         # paused, wait for the actual decision instead of repeatedly scanning
