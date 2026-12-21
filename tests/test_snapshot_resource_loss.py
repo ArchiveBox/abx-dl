@@ -35,7 +35,7 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
             f"<!doctype html><title>Queued article {index}</title>",
             content_type="text/html",
         )
-    catalog = PluginCatalog.discover().select(["title", "chrome"])
+    catalog = PluginCatalog.discover().select(["title", "chrome", "hashes"])
     assert "chrome" in catalog["title"].config.required_plugins
     output_dir = tmp_path / "crawl"
     snapshot = Snapshot(url=httpserver.url_for("/0"))
@@ -158,6 +158,7 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
             assert "Required snapshot resource chrome:" + hook_name in terminal[0].error
             assert crawl_error is not None
             assert not (output_dir / "0/title/title.txt").exists()
+            assert (output_dir / "0/hashes/hashes.json").stat().st_size > 0
             attempted = await bus.filter(ProcessStartedEvent, child_of=root, past=True, future=False)
             assert not any(row.plugin_name == "title" and Path(row.output_dir).parent == output_dir / "0" for row in attempted)
         finally:

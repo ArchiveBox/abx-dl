@@ -43,7 +43,8 @@ def test_import_hook_environment_projection_is_optional_and_does_not_mutate_pare
     assert os.environ["ABX_TEST_PARENT_ONLY"] == "parent-value"
 
 
-def test_download_passes_real_hook_inputs_not_context(tmp_path: Path):
+@pytest.mark.parametrize("size_limit", [0, 1])
+def test_download_passes_real_hook_inputs_not_context(tmp_path: Path, size_limit: int):
     output_dir = tmp_path / "run"
     (output_dir / "title").mkdir(parents=True)
     title = "界" * 70000 + " literal $(touch injected) `touch injected`"
@@ -52,7 +53,7 @@ def test_download_passes_real_hook_inputs_not_context(tmp_path: Path):
     source.write_text("https://example.com/child")
     snapshot = Snapshot(url=source.as_uri(), id="explicit-snapshot", depth=4, title=title)
     catalog = PluginCatalog.discover().select(["parse_txt_urls", "search_backend_sqlite"])
-    bus = create_bus(name="explicit_hook_inputs", total_timeout=60)
+    bus = create_bus(name=f"explicit_hook_inputs_{size_limit}", total_timeout=60)
     processes = []
     bus.on(ProcessEvent, lambda event: processes.append(event))
     asyncio.run(
@@ -66,6 +67,7 @@ def test_download_passes_real_hook_inputs_not_context(tmp_path: Path):
                 "DATA_DIR": str(output_dir),
                 "CRAWL_DIR": str(output_dir),
                 "SEARCH_BACKEND_SQLITE_ENABLED": True,
+                "SNAPSHOT_MAX_SIZE": size_limit,
                 "CRAWL_MAX_DEPTH": 5,
                 "EXTRA_CONTEXT": {"snapshot_depth": "opaque-not-a-depth", "trace_id": [1, 2]},
             },

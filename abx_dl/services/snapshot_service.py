@@ -286,6 +286,9 @@ class SnapshotService(BaseService):
             return True
         return False
 
+    def _capture_stopped(self) -> bool:
+        return bool(self.abort_error or (self.snapshot_max_size and sum(self._output_sizes.values()) >= self.snapshot_max_size))
+
     async def _runnable_hook_config(self, plugin: Plugin, hook: Hook) -> PluginEnv | None:
         """Return this snapshot's config for a hook, or None if config skips it."""
         plugin_config = await get_plugin_env(
@@ -679,12 +682,10 @@ class SnapshotService(BaseService):
             past=True,
             future=False,
         )
-        if stopped is not None or self.abort_requested:
+        if stopped is not None or self.abort_requested or self.abort_error:
             return
-        # The real process crossed the readiness barrier and then failed. Stop
-        # admitting this snapshot's hooks, not its siblings or the owning crawl.
-        # Cleanup and completion already carry abort_error to the normal notes.
-        self.abort_requested = True
+        # Resource loss ends live capture. Keep the error for completion and
+        # wake waiting producers, but leave saved files available to consumers.
         self._abort_signal.set()
         self.abort_error = f"Required snapshot resource {event.plugin_name}:{event.hook_name} failed (exit {event.exit_code})"
 
@@ -806,13 +807,12 @@ class SnapshotService(BaseService):
             for plugin, hook in self.hooks:
                 if await self.should_abort():
                     break
+                # A size limit or lost recorder stops acquisition. Plugins that
+                # explicitly wait for cleanup still need to process what survived.
+                # A real abort or lost ownership takes precedence over both.
+                if not plugin.config.wait_for_background_cleanup and self._capture_stopped():
+                    continue
                 await self.on_SnapshotEvent__for_hook(plugin, hook, patterns, stop_creating_output_dirs)(event)
-                if await self.should_abort():
-                    break
-                # This is a between-hooks budget, not a disk quota. Cleanup
-                # must still run so background recorders can preserve output.
-                if self.snapshot_max_size and sum(self._output_sizes.values()) >= self.snapshot_max_size:
-                    break
         except BaseException as error:
             snapshot_error = error
         finally:
@@ -944,7 +944,7 @@ class SnapshotService(BaseService):
             # completion and abandons the replacement subprocess. Polling here
             # also lets an abort release this wait immediately instead of waiting
             # for a plugin's potentially hour-long capture timeout.
-            while not await self.should_abort():
+            while not self._capture_stopped() and not await self.should_abort():
                 attempts = await self.bus.filter(
                     ProcessStartedEvent,
                     child_of=root_snapshot_event,

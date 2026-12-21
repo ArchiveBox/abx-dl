@@ -1848,10 +1848,11 @@ def test_dl_snapshot_size_budget_is_fresh_on_retry(tmp_path: Path) -> None:
         assert result.returncode == 0, result.stderr
         records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
         results = [record for record in records if record["type"] == "ArchiveResult"]
-        assert [(record["plugin"], record["status"]) for record in results] == [("parse_txt_urls", "succeeded")]
+        assert [(record["plugin"], record["status"]) for record in results] == [("parse_txt_urls", "succeeded"), ("hashes", "succeeded")]
         urls = [json.loads(line)["url"] for line in (output_dir / "parse_txt_urls/urls.jsonl").read_text().splitlines()]
         assert urls == ["https://example.com/one", "https://example.com/two"]
-        assert not (output_dir / "hashes").exists()
+        manifest = json.loads((output_dir / "hashes/hashes.json").read_text())
+        assert "parse_txt_urls/urls.jsonl" in {item["path"] for item in manifest["files"]}
         assert not (output_dir / ".abx-dl").exists()
 
 
