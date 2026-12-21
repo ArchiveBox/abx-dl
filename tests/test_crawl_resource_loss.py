@@ -50,7 +50,7 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
             f"<!doctype html><title>Queued article {index}</title><p>Original article {index}</p>",
             content_type="text/html",
         )
-    catalog = PluginCatalog.discover().select(["title", resource_plugin])
+    catalog = PluginCatalog.discover().select(["title", resource_plugin, "hashes"])
     assert "chrome" in catalog["title"].config.required_plugins
     required = resource_plugin == "chrome"
     launch_hook = "on_CrawlSetup__90_chrome_launch.daemon.bg" if required else "on_Snapshot__02_chrome_screencast.daemon.bg"
@@ -258,6 +258,8 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
                 navigation_results = [item for item in results if item.hook_name == navigation.hook_name]
                 assert navigation_results and navigation_results[-1].status == "failed"
                 assert "Required crawl resource" in navigation_results[-1].error
+                assert any(item.plugin == "hashes" and item.status == "succeeded" for item in results)
+                assert (output_dir / "0/hashes/hashes.json").stat().st_size > 0
             else:
                 assert not (output_dir / "0").exists()
             assert len(crawl_completed) == 1 and crawl_completed[0].error

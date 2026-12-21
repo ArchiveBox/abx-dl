@@ -485,6 +485,7 @@ class ProcessService(BaseService):
         self.interrupted_hook_prompt = interrupted_hook_prompt
         self.env_filter = env_filter
         self._abort_signal = asyncio.Event()
+        self._cleanup_abort = asyncio.Event()
         self._interrupt_task: asyncio.Task[None] | None = None
         self._active_hooks: dict[str, tuple[ProcessEvent, ProcessStartedEvent]] = {}
         self._interrupt_choices: dict[str, asyncio.Future[str]] = {}
@@ -732,6 +733,8 @@ class ProcessService(BaseService):
         self._abort_user_initiated = self._abort_user_initiated and event.user_initiated
         self._abort_error = self._abort_error or event.error
         self._abort_signal.set()
+        if event.user_initiated or not event.error:
+            self._cleanup_abort.set()
         for choice in self._interrupt_choices.values():
             if not choice.done():
                 choice.set_result("abort")
@@ -769,6 +772,7 @@ class ProcessService(BaseService):
         ProcessStartedEvent exists. The caller exits only its own CLI/worker.
         """
         self.abort_requested = True
+        self._cleanup_abort.set()
         try:
             descendants = psutil.Process(os.getpid()).children(recursive=True)
         except psutil.Error:
@@ -814,7 +818,12 @@ class ProcessService(BaseService):
         Both obey the same crawl-control gate. ProcessStartedEvent publishes the
         actual process identity for progress, readiness, and explicit cleanup.
         """
-        if event.force_stop_requested or await wait_for_crawl_resume(self.bus) or self.abort_requested:
+        if event.force_stop_requested or self._cleanup_abort.is_set():
+            return None
+        # A shared resource failure interrupts acquisition and stops new URLs.
+        # Only consumers of settled files can start during that cleanup.
+        finishing = event._wait_for_background_cleanup and self._abort_error
+        if not finishing and (await wait_for_crawl_resume(self.bus) or self.abort_requested):
             return None
         if self.env_filter is not None:
             event.env = self.env_filter(event.env)
@@ -1108,7 +1117,8 @@ class ProcessService(BaseService):
                 await process.wait()
             else:
                 wait_task = asyncio.create_task(process.wait())
-                interrupt_task = asyncio.create_task(self._abort_signal.wait())
+                abort_signal = self._cleanup_abort if event._wait_for_background_cleanup else self._abort_signal
+                interrupt_task = asyncio.create_task(abort_signal.wait())
                 try:
                     done, _ = await asyncio.wait(
                         (wait_task, interrupt_task),
@@ -1355,6 +1365,7 @@ class ProcessService(BaseService):
                 event_handler_slow_timeout=event.event_handler_slow_timeout,
             )
             retry_event._snapshot_force_stop_signal = event._snapshot_force_stop_signal
+            retry_event._wait_for_background_cleanup = event._wait_for_background_cleanup
             await self.bus.emit(retry_event).now()
             if event.is_background and not self.abort_requested:
                 restarted = await wait_for_process_start(self.bus, retry_event, 0.0)

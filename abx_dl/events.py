@@ -282,6 +282,7 @@ class ProcessEvent(BaseEvent):
     worker_type: str = ""
     event_timeout: float | None = 360.0
     _snapshot_force_stop_signal: asyncio.Event | None = PrivateAttr(default=None)
+    _wait_for_background_cleanup: bool = PrivateAttr(default=False)
 
     @property
     def force_stop_requested(self) -> bool:

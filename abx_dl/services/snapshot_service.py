@@ -240,6 +240,7 @@ class SnapshotService(BaseService):
         self.snapshot_phase_timeout = snapshot_phase_timeout
         self.snapshot_cleanup_phase_timeout = snapshot_cleanup_phase_timeout
         self.abort_requested = False
+        self._crawl_resource_failed = False
         self._abort_signal = asyncio.Event()
         self.abort_error = ""
         self.abort_requested_callback = abort_requested
@@ -273,6 +274,11 @@ class SnapshotService(BaseService):
         self._snapshot_by_process.clear()
 
     async def should_abort(self) -> bool:
+        # The crawl gate stays closed after a shared resource failure. Already
+        # admitted snapshots can still finish their saved-file hooks, unless
+        # the owner is displaced or the user subsequently aborts.
+        if self._crawl_resource_failed:
+            return self.abort_requested
         if self.abort_requested or await wait_for_crawl_resume(self.bus):
             return True
         if self.abort_requested_callback is None:
@@ -580,6 +586,7 @@ class SnapshotService(BaseService):
                 event_handler_slow_timeout=handler_slow_timeout,
             )
             process_event._snapshot_force_stop_signal = event._force_stop_signal
+            process_event._wait_for_background_cleanup = plugin.config.wait_for_background_cleanup
             if hook.is_background:
                 background_process = event.emit(process_event)
                 started = asyncio.create_task(wait_for_process_start(self.bus, background_process, started_wait_timeout))
@@ -1084,7 +1091,10 @@ class SnapshotService(BaseService):
 
     async def on_CrawlAbortEvent(self, event: CrawlAbortEvent) -> None:
         """Stop snapshot work, retaining handled failure versus owner loss."""
-        self.abort_requested = True
+        if event.error and not event.user_initiated:
+            self._crawl_resource_failed = True
+        else:
+            self.abort_requested = True
         self._abort_signal.set()
         self.abort_error = self.abort_error or event.error
         self._execution_interrupted = self._execution_interrupted or (not event.user_initiated and not event.error)
