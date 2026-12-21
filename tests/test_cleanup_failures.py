@@ -1,6 +1,8 @@
 """Real recorder shutdown must survive a consumer's filesystem failure."""
 
 import asyncio
+import hashlib
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -150,7 +152,7 @@ def test_cleanup_listener_failure_still_stops_browser(tmp_path: Path, httpserver
             with pytest.raises(SnapshotAttemptError if phase == "Snapshot" else IsADirectoryError) as failure:
                 await download(
                     httpserver.url_for("/"),
-                    PluginCatalog.discover().select(["consolelog", failing_plugin]),
+                    PluginCatalog.discover().select(["consolelog", failing_plugin, "htmltotext", "hashes"]),
                     output_dir,
                     config={**get_explicit_user_env(), "TIMEOUT": 30},
                     bus=bus,
@@ -175,6 +177,12 @@ def test_cleanup_listener_failure_still_stops_browser(tmp_path: Path, httpserver
             assert "IsADirectoryError" in crawl_completed[0].error
             assert str(completed_output) in crawl_completed[0].error
             assert "saved console evidence" in (output_dir / "consolelog/console.jsonl").read_text()
+            # Settled recorder output is still usable after a consumer failed.
+            manifest = json.loads((output_dir / "hashes/hashes.json").read_text())
+            console = next(entry for entry in manifest["files"] if entry["path"] == "consolelog/console.jsonl")
+            assert console["hash"] == hashlib.sha256((output_dir / console["path"]).read_bytes()).hexdigest()
+            cleanups = await bus.filter(SnapshotCleanupEvent, past=True, future=False)
+            assert sum(not event.finalize_snapshot for event in cleanups) == 1
         finally:
             # Test hygiene is deliberately after the assertions: the fallback
             # cannot make broken phase cleanup appear to have stopped Chrome.

@@ -502,7 +502,9 @@ class SnapshotService(BaseService):
                 return
             # Disabled final-file consumers must not stop the snapshot's
             # background producers as a side effect of skipping their hook.
-            if plugin.config.wait_for_background_cleanup:
+            # Consecutive readers share one flush. Rechecking the full shutdown
+            # graph and all completion records for every reader is unnecessary.
+            if plugin.config.wait_for_background_cleanup and not event._background_cleaned:
                 cleanup_event = SnapshotCleanupEvent(
                     url=event.url,
                     snapshot_id=event.snapshot_id,
@@ -511,6 +513,7 @@ class SnapshotService(BaseService):
                     event_timeout=self.snapshot_cleanup_phase_timeout,
                 )
                 await _run_event_now(event.emit(cleanup_event), self.snapshot_cleanup_phase_timeout)
+                event._background_cleaned = True
             if groups := plugin.config.hook_wait_for_output_groups.get(hook.name):
                 await self._wait_for_hook_outputs(event, groups)
             if event._force_stop_signal.is_set() or await self.should_abort():
@@ -588,6 +591,7 @@ class SnapshotService(BaseService):
             process_event._snapshot_force_stop_signal = event._force_stop_signal
             process_event._wait_for_background_cleanup = plugin.config.wait_for_background_cleanup
             if hook.is_background:
+                event._background_cleaned = False
                 background_process = event.emit(process_event)
                 started = asyncio.create_task(wait_for_process_start(self.bus, background_process, started_wait_timeout))
                 force_stopped = asyncio.create_task(event._force_stop_signal.wait())
@@ -987,7 +991,10 @@ class SnapshotService(BaseService):
             where=lambda candidate: candidate.is_background and (candidate.plugin_name, candidate.hook_name) in background_hook_keys,
         )
         started_processes: list[tuple[ProcessEvent, ProcessStartedEvent]] = []
-        cleanup_errors: list[Exception] = []
+        cleanup_errors = root_snapshot_event._cleanup_errors
+        if event.finalize_snapshot:
+            # Do not retain exception tracebacks in the bus history.
+            root_snapshot_event._cleanup_errors = []
         for process_event in background_process_events:
             started_process = await wait_for_process_start(
                 self.bus,
@@ -1076,12 +1083,27 @@ class SnapshotService(BaseService):
                 await asyncio.to_thread(remove_empty_output_dirs, [self.output_dir / plugin.name for plugin, _hook in self.hooks])
             except Exception as error:
                 cleanup_errors.append(error)
+        if cleanup_errors and not event.finalize_snapshot:
+            # A failed consumer does not invalidate files already flushed by
+            # other recorders. Defer its error to final cleanup only after
+            # every writer and its completion consumers have actually settled.
+            attempts = await self.bus.filter(ProcessStartedEvent, child_of=root_snapshot_event, past=True, future=False)
+            for attempt in attempts:
+                if not attempt.is_background:
+                    continue
+                completed = await self.bus.find(ProcessCompletedEvent, event_parent_id=attempt.event_id, past=True, future=False)
+                if attempt.subprocess.returncode is None or completed is None or not completed.event_completed_at:
+                    break
+            else:
+                return
         if cleanup_errors:
             # Report failure only after every plugin has had its
             # chance to flush and stop. The snapshot owner then distinguishes
             # a settled failed attempt from an interrupted, still-live writer.
             error = cleanup_errors[0]
             for later_error in cleanup_errors[1:]:
+                if later_error is error:
+                    continue
                 error.add_note(f"Snapshot cleanup also failed: {later_error}")
             # Later serial cleanup consumers prepare final metadata. They need
             # the owner's failure context before writing that metadata; the
