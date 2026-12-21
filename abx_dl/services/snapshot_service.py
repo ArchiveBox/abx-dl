@@ -514,7 +514,10 @@ class SnapshotService(BaseService):
                 )
                 await _run_event_now(event.emit(cleanup_event), self.snapshot_cleanup_phase_timeout)
                 event._background_cleaned = True
-            if groups := plugin.config.hook_wait_for_output_groups.get(hook.name):
+            # A full flush already joined every earlier producer, including
+            # its retries. Joining a second time here would rethrow a deferred
+            # consumer failure before the remaining file readers can run.
+            if not event._background_cleaned and (groups := plugin.config.hook_wait_for_output_groups.get(hook.name)):
                 await self._wait_for_hook_outputs(event, groups)
             if event._force_stop_signal.is_set() or await self.should_abort():
                 return
@@ -624,7 +627,26 @@ class SnapshotService(BaseService):
                     return
             else:
                 foreground_process = event.emit(process_event)
-                await _run_event_now(foreground_process, handler_timeout)
+                try:
+                    await _run_event_now(foreground_process, handler_timeout)
+                except Exception as error:
+                    # A foreground hook can also finish successfully on disk
+                    # while one of its completion listeners fails. Only defer
+                    # that exact stored error. Spawn failures, live processes,
+                    # timeouts of the owner and cancellation still stop work.
+                    completed = await self.bus.find(ProcessCompletedEvent, child_of=foreground_process, past=True, future=False)
+                    if (
+                        completed is None
+                        or not completed.pid
+                        or completed.cancelled
+                        or not completed.event_completed_at
+                        or not any(result.error is error for result in completed.event_results.values())
+                    ):
+                        raise
+                    event._cleanup_errors.append(error)
+                    if not await self.should_abort():
+                        await self._prepare_input_url_outputs(completed, patterns, stop)
+                    return
                 if await self.should_abort():
                     return
                 completed_process = await self.bus.find(

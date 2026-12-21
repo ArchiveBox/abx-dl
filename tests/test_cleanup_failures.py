@@ -111,7 +111,10 @@ def test_process_stop_drains_foreground_and_recorders_before_bus_destroy(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("failing_plugin,phase", [("consolelog", "Snapshot"), ("wget", "Snapshot"), ("chrome_screencast", "CrawlSetup")])
+@pytest.mark.parametrize(
+    "failing_plugin,phase",
+    [("consolelog", "Snapshot"), ("wget", "Snapshot"), ("title", "Snapshot"), ("chrome_screencast", "CrawlSetup")],
+)
 def test_cleanup_listener_failure_still_stops_browser(tmp_path: Path, httpserver: HTTPServer, failing_plugin: str, phase: str) -> None:
     httpserver.expect_request("/").respond_with_data(
         "<!doctype html><title>Recorder cleanup</title><script>console.log('saved console evidence')</script>",
@@ -152,7 +155,7 @@ def test_cleanup_listener_failure_still_stops_browser(tmp_path: Path, httpserver
             with pytest.raises(SnapshotAttemptError if phase == "Snapshot" else IsADirectoryError) as failure:
                 await download(
                     httpserver.url_for("/"),
-                    PluginCatalog.discover().select(["consolelog", failing_plugin, "htmltotext", "hashes"]),
+                    PluginCatalog.discover().select(["consolelog", failing_plugin, "htmltotext", "parse_txt_urls", "hashes"]),
                     output_dir,
                     config={**get_explicit_user_env(), "TIMEOUT": 30},
                     bus=bus,
@@ -178,6 +181,9 @@ def test_cleanup_listener_failure_still_stops_browser(tmp_path: Path, httpserver
             assert str(completed_output) in crawl_completed[0].error
             assert "saved console evidence" in (output_dir / "consolelog/console.jsonl").read_text()
             # Settled recorder output is still usable after a consumer failed.
+            # The text parser explicitly waits for wget's output group, even
+            # though the earlier htmltotext hook already flushed the writers.
+            assert any(event.plugin_name == "parse_txt_urls" and event.subprocess.returncode == 0 for event in started)
             manifest = json.loads((output_dir / "hashes/hashes.json").read_text())
             console = next(entry for entry in manifest["files"] if entry["path"] == "consolelog/console.jsonl")
             assert console["hash"] == hashlib.sha256((output_dir / console["path"]).read_bytes()).hexdigest()
