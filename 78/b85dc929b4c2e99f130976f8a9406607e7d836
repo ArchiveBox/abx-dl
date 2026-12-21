@@ -1,0 +1,26 @@
+tests/test_crawl_resource_loss.py
+  s_0639e646f52d3b::t_354d50b2d55fb0 53,261-262
+abx_dl/events.py
+  s_0639e646f52d3b::t_b90e716a02a271 285
+abx_dl/services/process_service.py
+  s_0639e646f52d3b::t_d9bc9d2cc3cc21 775,825-826,1120-1121
+  s_0639e646f52d3b::t_b90e716a02a271 488,736-737,821-824,1368
+abx_dl/services/snapshot_service.py
+  s_0639e646f52d3b::t_b90e716a02a271 243,277-281,589,1094-1097
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "78b85dc929b4c2e99f130976f8a9406607e7d836",
+  "prompts": {},
+  "sessions": {
+    "s_0639e646f52d3b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28d79-8d39-7e10-a28f-34f1529b0b61",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
