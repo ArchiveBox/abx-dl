@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from inspect import isawaitable
@@ -60,11 +61,26 @@ async def build_plugin_process_env(
             binary_request = bus.event_history.get(binary_event.event_parent_id or "")
             binary_env = binary_event.env
             if isinstance(binary_request, BinaryRequestEvent) and binary_request.base_env is not None:
-                binary_env = {key: value for key, value in binary_event.env.items() if binary_request.base_env.get(key) != value}
+                # A tool's virtualenv belongs to its launcher. Using it to resolve the
+                # interpreter of the calling hook invalidates the host's Python cache.
+                binary_env = {
+                    key: value
+                    for key, value in binary_event.env.items()
+                    if key != "VIRTUAL_ENV" and binary_request.base_env.get(key) != value
+                }
             env = BinProvider.build_exec_env(
                 base_env=env,
                 extra_env=binary_env,
             )
+    # Installers can expose their own copy of a command that a plugin
+    # explicitly requested. Keep the selected runtime first among added
+    # directories without moving any of the caller's own PATH entries.
+    inherited = set(runtime_env.get("PATH", "").split(os.pathsep))
+    selected = {os.path.dirname(event.abspath) for event in binary_events if event.abspath} - inherited
+    if selected and env.get("PATH"):
+        entries = env["PATH"].split(os.pathsep)
+        added = iter(sorted((path for path in entries if path not in inherited), key=lambda path: path not in selected))
+        env["PATH"] = os.pathsep.join(path if path in inherited else next(added) for path in entries)
     return env
 
 

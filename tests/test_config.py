@@ -260,6 +260,7 @@ def test_plugin_env_exports_abxpkg_runtime_after_real_install_phase(tmp_path: Pa
 
     ytdlp_binary = shutil.which(process_env["YTDLP_BINARY"], path=process_env["PATH"])
     assert "VIRTUAL_ENV" not in base_env
+    assert "VIRTUAL_ENV" not in process_env
     assert ytdlp_binary
     ytdlp_path = Path(ytdlp_binary)
     assert ytdlp_path.is_file()

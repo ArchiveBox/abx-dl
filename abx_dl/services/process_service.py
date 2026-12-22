@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable
 import click
 import psutil
 from abxbus import BaseEvent, EventBus
+from abxpkg.cli import resolve_script_exec
 
 from ..events import (
     PROCESS_EXIT_SKIPPED,
@@ -869,16 +870,25 @@ class ProcessService(BaseService):
             try:
                 # Preparation failures belong to this hook just like spawn
                 # failures; they must not prevent later plugins from running.
-                def prepare_output() -> set[Path]:
+                def prepare_output() -> tuple[set[Path], list[str], dict[str, str] | None]:
                     # Keep ordered filesystem work in one worker dispatch. No
                     # descriptors change ownership until preparation succeeds.
                     if not plugin_output_dir.is_dir():
                         plugin_output_dir.mkdir(parents=True, exist_ok=True)
                     existing = set(iter_output_paths(plugin_output_dir))
                     runtime_dir.mkdir(parents=True, exist_ok=True)
-                    return existing
+                    env = plugin_process_env(cmd[0], event.env)
+                    # The normal abxpkg shebang starts a Python wrapper for every
+                    # hook. Ask that same launcher for its validated exec target
+                    # while already off-loop. Keep the original command in events
+                    # and let the OS handle permissions and cold launches.
+                    if env is not None and os.access(cmd[0], os.X_OK):
+                        target = resolve_script_exec(cmd[0], cmd[1:], env=env, cwd=str(plugin_output_dir))
+                        if target is not None:
+                            return existing, target[1], target[2]
+                    return existing, cmd, env
 
-                files_before = await asyncio.to_thread(prepare_output)
+                files_before, spawn_cmd, spawn_env = await asyncio.to_thread(prepare_output)
                 reader_stack = ExitStack()
                 spawn_stack, out_fh, err_fh, stdout_reader, stderr_reader = await asyncio.to_thread(
                     _open_process_spawn_files,
@@ -897,11 +907,11 @@ class ProcessService(BaseService):
                         return None
                     child_identity = _hook_child_identity()
                     process = await asyncio.create_subprocess_exec(
-                        *cmd,
+                        *spawn_cmd,
                         cwd=str(plugin_output_dir),
                         stdout=out_fh,
                         stderr=err_fh,
-                        env=plugin_process_env(cmd[0], event.env),
+                        env=spawn_env,
                         # Give every hook its own process group so interrupts and
                         # cleanup can target the hook explicitly instead of relying
                         # on terminal-delivered SIGINT reaching the right child.

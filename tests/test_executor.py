@@ -3780,3 +3780,26 @@ def test_managed_launcher_does_not_pin_later_discovery(tmp_path: Path) -> None:
     assert request_name(explicit) == str(explicit)
     os.environ["GALLERYDL_BINARY"] = str(launcher)
     assert request_name(launcher) == str(launcher)
+
+
+def test_warm_hook_uses_cached_interpreter(tmp_path):
+    hook = PluginCatalog.discover()["parse_txt_urls"].filter_hooks("Snapshot")[0]
+    source = tmp_path / "bookmarks.txt"
+    source.write_text("https://archivebox.io/\n")
+    # Import timing distinguishes the extra abxpkg launcher from the Python
+    # interpreter running the parser, without depending on wall-clock speed.
+    env = {**os.environ, "ABXPKG_LIB_DIR": str(tmp_path / "lib"), "PYTHONPROFILEIMPORTTIME": "1"}
+    for run in ("cold", "warm"):
+        snapshot = tmp_path / run
+        result = asyncio.run(
+            execute_hook(
+                hook,
+                output_dir=snapshot / hook.plugin_name,
+                env={**env, "SNAP_DIR": str(snapshot)},
+                arguments={"url": source.as_uri()},
+            ),
+        )
+        assert result.exit_code == 0, result.stderr
+        assert "https://archivebox.io/" in (snapshot / hook.plugin_name / "urls.jsonl").read_text()
+        assert "import time:" in result.stderr
+        assert ("abxpkg.cli" in result.stderr) == (run == "cold")
