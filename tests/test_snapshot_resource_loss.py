@@ -49,6 +49,18 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
     }
     bus = create_bus(total_timeout=120.0, name=f"snapshot_resource_loss_{tmp_path.name}")
     terminal = []
+    loss: asyncio.Task[None] | None = None
+
+    # Only the first navigation should lose its browser. Start the fault
+    # on the live process event, so setup cannot use up a separate observer
+    # deadline before the snapshot's own startup checks have finished.
+    async def observe_started(event: ProcessStartedEvent) -> None:
+        nonlocal loss
+        if event.hook_name == "on_Snapshot__30_chrome_navigate" and Path(event.output_dir).parent == output_dir / "0":
+            assert loss is None
+            loss = asyncio.create_task(lose_browser(event))
+
+    bus.on(ProcessStartedEvent, observe_started)
 
     async def run_snapshots(event: CrawlStartEvent) -> None:
         for index in range(2):
@@ -65,14 +77,14 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
                 snapshot_phase_timeout=60.0,
                 snapshot_cleanup_phase_timeout=60.0,
             )
-            loss = asyncio.create_task(lose_browser(snapshot_dir)) if index == 0 else None
             try:
                 attempt = event.emit(
                     SnapshotEvent(url=item.url, snapshot_id=item.id, output_dir=str(snapshot_dir), event_timeout=60.0),
                 )
                 await attempt.now()
                 await attempt.wait()
-                if loss is not None:
+                if index == 0:
+                    assert loss is not None
                     await loss
                 completed = await bus.find(SnapshotCompletedEvent, child_of=attempt, past=True, future=False)
                 assert completed is not None
@@ -87,9 +99,10 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
 
     hook_name = "on_Snapshot__00_chrome_launch.daemon.bg"
 
-    async def lose_browser(snapshot_dir):
-        navigation = await bus.find(ProcessStartedEvent, hook_name="on_Snapshot__30_chrome_navigate", past=True, future=30.0)
-        assert navigation is not None and navigation.subprocess.returncode is None
+    async def lose_browser(navigation: ProcessStartedEvent) -> None:
+        assert navigation.subprocess.returncode is None
+        snapshot_dir = Path(navigation.output_dir).parent
+        assert f"--url={snapshot.url}" in navigation.hook_args
         launch = await bus.find(ProcessStartedEvent, hook_name=hook_name, past=True, future=False)
         assert launch is not None and launch.subprocess.returncode is None
         owner = psutil.Process(launch.pid)
