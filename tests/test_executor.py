@@ -779,7 +779,7 @@ def test_required_binary_requests_preserve_extra_config_fields() -> None:
     )[0]
     install_script = sonic_request["overrides"]["bash"]["install"]
     assert "{'x86_64', 'amd64'}" in install_script
-    assert "{'User-Agent': 'abxpkg sonic bootstrap/1.7.4'}" in install_script
+    assert "{'User-Agent': 'abxpkg sonic bootstrap/1.10.2'}" in install_script
 
 
 def test_binary_service_stops_after_successful_provider_result(tmp_path: Path) -> None:
