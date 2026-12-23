@@ -204,6 +204,10 @@ class SnapshotService(BaseService):
         SnapshotCompletedEvent,
     ]
 
+    # Standalone callers still need a complete per-hook inventory. ArchiveBox
+    # owns a final snapshot walk and can defer unreported files until then.
+    defer_output_scan = False
+
     def __init__(
         self,
         bus: EventBus,
@@ -592,6 +596,10 @@ class SnapshotService(BaseService):
                 event_handler_slow_timeout=handler_slow_timeout,
             )
             process_event._snapshot_force_stop_signal = event._force_stop_signal
+            if self.defer_output_scan:
+                # Preserve input_url_patterns' proof that a navigation marker
+                # is new to this attempt, without walking the browser profile.
+                process_event._output_paths = tuple(path for path in patterns.by_file if path.is_relative_to(plugin_output_dir))
             process_event._wait_for_background_cleanup = plugin.config.wait_for_background_cleanup
             if hook.is_background:
                 event._background_cleaned = False

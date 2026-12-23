@@ -271,6 +271,7 @@ def scan_output_files(
     *,
     containment_root: Path | None = None,
     primary_output: str = "",
+    file_sizes: dict[Path, int] | None = None,
     shared_file: Callable[[Path], bool] | None = None,
 ) -> list[OutputFile]:
     """Collect metadata for real hook output files, excluding process artifacts.
@@ -300,6 +301,10 @@ def scan_output_files(
             if not shared_file or file_path.parent != output_dir or not shared_file(file_path):
                 if resolved is not None and not resolved.is_relative_to(containment_root):
                     _neutralize_escaping_symlink(file_path)
+                    if file_sizes is not None:
+                        receipt = file_path.with_name(file_path.name + BROKEN_SYMLINK_SUFFIX)
+                        if receipt.is_file() and not receipt.is_symlink():
+                            file_sizes[receipt] = receipt.stat().st_size
                 continue
             try:
                 stat_result = file_path.stat()
@@ -307,6 +312,10 @@ def scan_output_files(
                 continue
         if not stat.S_ISREG(stat_result.st_mode):
             continue
+        # The host catalogs logs and other process artifacts as files too.
+        # Reuse this exact lstat rather than listing the snapshot a second time.
+        if file_sizes is not None and not linked:
+            file_sizes[file_path] = stat_result.st_size
         if file_path.name == ".DS_Store":
             continue
         if ".hooks" in file_path.relative_to(output_dir).parts:

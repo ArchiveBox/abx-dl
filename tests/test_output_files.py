@@ -206,7 +206,19 @@ def test_scan_output_files_large_response_tree(tmp_path: Path) -> None:
     escape = root / "escape"
     escape.symlink_to("../outside")
     paths = sorted(root.iterdir(), reverse=True)
-    files = scan_output_files(root, iter([*paths, root / "missing"]))
+    from abx_dl.services.archive_result_service import reported_files
+
+    # A live emission must only touch the named paths, even when sharing
+    # a large directory. Only the final inventory may examine other files.
+    profile = cProfile.Profile()
+    reported = profile.runcall(reported_files, root, "responses/000.html", {"001.html": {"size": 1}})
+    assert sorted((file.path, file.size) for file in reported) == [("000.html", 4), ("001.html", 4)]
+    assert not any("scandir" in str(entry.code) for entry in profile.getstats())
+    assert escape.is_symlink()
+
+    sizes = {}
+    files = scan_output_files(root, iter([*paths, root / "missing"]), file_sizes=sizes)
+    assert sizes == {path: path.stat().st_size for path in root.iterdir() if not path.is_symlink()}
     assert [(file.path, file.size) for file in files] == [(f"{i:03}.html", 4) for i in range(70)]
     assert all(not (root / file.path).stat().st_mode & 0o111 for file in files)
     assert all((root / f"{i:03}.alias").is_symlink() for i in range(70))

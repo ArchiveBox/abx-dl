@@ -875,7 +875,8 @@ class ProcessService(BaseService):
                     # descriptors change ownership until preparation succeeds.
                     if not plugin_output_dir.is_dir():
                         plugin_output_dir.mkdir(parents=True, exist_ok=True)
-                    existing = set(iter_output_paths(plugin_output_dir))
+                    paths = event._output_paths
+                    existing = set(iter_output_paths(plugin_output_dir)) if paths is None else {path for path in paths if path.exists()}
                     runtime_dir.mkdir(parents=True, exist_ok=True)
                     env = plugin_process_env(cmd[0], event.env)
                     # The normal abxpkg shebang starts a Python wrapper for every
@@ -1207,7 +1208,8 @@ class ProcessService(BaseService):
                 stderr_reader.close()
                 # Inventory only new files, after both streams have drained.
                 # Keep the listing and metadata reads off the scheduler together.
-                new_paths = set(iter_output_paths(plugin_output_dir)) - files_before
+                paths = event._output_paths
+                new_paths = set(iter_output_paths(plugin_output_dir) if paths is None else paths) - files_before
                 if not new_paths:
                     # Even resolving the containment root can cost several
                     # remote lookups. There is nothing to inspect in this case.

@@ -286,6 +286,9 @@ class ProcessEvent(BaseEvent):
     event_timeout: float | None = 360.0
     _snapshot_force_stop_signal: asyncio.Event | None = PrivateAttr(default=None)
     _wait_for_background_cleanup: bool = PrivateAttr(default=False)
+    # When the host inventories the finished snapshot, only these producer
+    # markers need before/after checks to make live scheduling decisions.
+    _output_paths: tuple[Path, ...] | None = PrivateAttr(default=None)
 
     @property
     def force_stop_requested(self) -> bool:

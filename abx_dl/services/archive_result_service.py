@@ -22,8 +22,47 @@ from ..events import (
 )
 from ..models import ArchiveResult, write_jsonl
 from ..catalog import PluginCatalog
-from ..output_files import scan_output_files
+from ..output_files import OutputFile, OutputManifest, output_file_from_path, scan_output_files
 from .base import BaseService
+
+
+def reported_files(directory: Path, primary: str, reported: Any) -> list[OutputFile]:
+    """Read only the paths named by this emission, including a shared primary."""
+    from abx_plugins.plugins.base.filesystem import resolve_contained_file
+
+    # Names are hints from a subprocess. Never trust its size, accept absolute
+    # paths or chmod a path through a symlink. The final scan sanitizes the tree.
+    paths = OutputManifest.from_value(reported).as_mapping()
+    for line in primary.splitlines():
+        if line.strip():
+            paths.setdefault(line.strip(), {})
+
+    files = {}
+    for key, info in paths.items():
+        path = Path(key)
+        if not path.parts or path.is_absolute() or ".." in path.parts or "://" in key or ".hooks" in path.parts:
+            continue
+        # Host paths can be plugin-prefixed, relative to the plugin, or
+        # point at another producer in this snapshot (e.g. staticfile).
+        local = path.relative_to(directory.name) if path.parts[0] == directory.name else path
+        candidates = [path] if info.get("root_relative") else [Path(directory.name) / local]
+        if len(path.parts) > 1 and path != candidates[0]:
+            candidates.append(path)
+        for relative in candidates:
+            try:
+                with resolve_contained_file(directory.parent, relative) as (_, metadata):
+                    shared = relative.parts[0] != directory.name
+                    base = directory.parent if shared else directory
+                    output = output_file_from_path(directory.parent / relative, relative_to=base, size=metadata.st_size)
+                    if info.get("mimetype"):
+                        output.mimetype = info["mimetype"]
+                    if shared:
+                        output = output.model_copy(update={"root_relative": True})
+                    files[relative] = output
+                    break
+            except (OSError, ValueError):
+                continue
+    return list(files.values())
 
 
 class ArchiveResultService(BaseService):
@@ -114,20 +153,21 @@ class ArchiveResultService(BaseService):
         assert isinstance(snapshot_event, SnapshotEvent)
 
         output_dir = Path(event.output_dir)
-        # Keep sanitization and metadata validation, but not on the event loop:
-        # a remote tree walk must not prevent unrelated hooks from reporting
-        # readiness/exiting, or delay the cleanup that lets the snapshot seal.
-        # Recaptures can reuse unchanged files (for example an unchanged Git
-        # checkout). Result inventories describe retained output, not writes.
+        # Keep even individual path validation off the event loop. A remote
+        # stat must not block other hooks from reporting readiness. The host
+        # collects unreported side files and sanitizes them after cleanup.
         plugin = self.catalog.get(event.plugin_name)
         primary_output = "" if plugin and plugin.config.output_str_type == "text" else str(archive_result_payload.get("output_str") or "")
-        output_files = await asyncio.to_thread(
-            scan_output_files,
-            output_dir,
-            containment_root=output_dir.parent,
-            primary_output=primary_output,
-            shared_file=partial(self.shared_file, process_event.env) if self.shared_file else None,
-        )
+        if process_event._output_paths is not None:
+            output_files = await asyncio.to_thread(reported_files, output_dir, primary_output, record.get("output_files"))
+        else:
+            output_files = await asyncio.to_thread(
+                scan_output_files,
+                output_dir,
+                containment_root=output_dir.parent,
+                primary_output=primary_output,
+                shared_file=partial(self.shared_file, process_event.env) if self.shared_file else None,
+            )
         archive_result_payload["snapshot_id"] = snapshot_event.snapshot_id
         archive_result_payload["plugin"] = event.plugin_name
         archive_result_payload["hook_name"] = event.hook_name
@@ -259,6 +299,10 @@ class ArchiveResultService(BaseService):
             # description/error details or structured partial-result metadata.
             ar.output_str = existing.output_str
             ar.output_json = existing.output_json
+            if process_event._output_paths is not None:
+                # A late exit corrects status without losing the files already
+                # validated on stdout. Exit only carries scheduling markers.
+                ar.output_files = existing.output_files
 
         index_path = Path(event.output_dir).parent / "index.jsonl"
         await asyncio.to_thread(write_jsonl, index_path, ar, also_print=self.emit_jsonl)
@@ -269,7 +313,7 @@ class ArchiveResultService(BaseService):
                 id=ar.id,
                 hook_name=ar.hook_name,
                 status=ar.status,
-                output_files=event.output_files,
+                output_files=ar.output_files,
                 start_ts=event.start_ts,
                 end_ts=event.end_ts,
                 output_str=ar.output_str,
