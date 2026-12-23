@@ -3063,6 +3063,33 @@ def test_snapshot_input_url_patterns_use_final_document_on_http_error(tmp_path: 
     assert not any(row.get("type") == "Process" and row.get("plugin") == "figma" for row in records)
 
 
+def test_snapshot_input_url_patterns_use_cached_page_on_connection_failure(tmp_path: Path) -> None:
+    import socket
+
+    output_dir = tmp_path / "capture"
+    # A bound port with no listener makes Chrome report a real connection
+    # failure without depending on external DNS, a proxy or a missing site.
+    with socket.socket() as origin:
+        origin.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{origin.getsockname()[1]}/"
+        results = _run_download(
+            url,
+            PluginCatalog.discover().select(["chrome", "figma"]),
+            output_dir,
+            config_overrides={"CHROME_HEADLESS": True},
+            auto_install=True,
+            emit_jsonl=False,
+        )
+
+    navigated = [result for result in results if result.hook_name == "on_Snapshot__30_chrome_navigate"]
+    assert navigated and all(result.status == "failed" and "net::ERR_CONNECTION_" in result.output_str for result in navigated)
+    (provider,) = (result for result in results if result.plugin == "figma")
+    assert (provider.status, provider.output_str) == ("noresults", "Not a Figma document")
+    records = list(map(json.loads, (output_dir / "index.jsonl").read_text().splitlines()))
+    assert any(row.get("type") == "ArchiveResult" and row.get("id") == provider.id for row in records)
+    assert not any(row.get("type") == "Process" and row.get("plugin") == "figma" for row in records)
+
+
 def test_snapshot_input_url_patterns_recognize_alternate_provider_domains() -> None:
     # A short link may land on a different host. Only a definitive mismatch
     # on every candidate permits skipping the original provider hook.
