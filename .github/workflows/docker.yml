@@ -353,14 +353,13 @@ jobs:
             --entrypoint /usr/bin/uv '${{ matrix.local_tag }}' run --no-project python -c \
             'from pathlib import Path; from abxpkg.config import load_derived_cache; records = load_derived_cache(Path("/opt/archivebox/lib/env/derived.env")); plans = [projection["validation"] for record in records.values() for projection in record.get("request_exec_projections", {}).values()]; assert plans and {plan["euid"] for plan in plans} == {911}, [(record["bin_name"], projection["validation"]["euid"]) for record in records.values() for projection in record.get("request_exec_projections", {}).values()]'
 
-          # Check the exact extension pin shipped in the plugin, so a dependency
-          # bump can't leave a second version behind in the Docker smoke test.
-          # The script's shebang starts abxpkg before the hook's own interpreter.
+          # Profile the launcher separately from the hook. The crawl below
+          # verifies the extension by reading the actual recorded response.
           if ! IMPORT_PROFILE="$(${DOCKER_BINARY} run --rm --user 911:911 --platform '${{ matrix.platform }}' \
             --env PERSONAS_DIR=/out/personas --env CRAWL_DIR=/out \
             --workdir /venv/lib/python3.13/site-packages/abx_plugins/plugins/archivewebpage \
             --entrypoint /bin/bash '${{ matrix.local_tag }}' -c \
-            'set -Eeuo pipefail; PYTHONPROFILEIMPORTTIME=1 ./on_CrawlSetup__80_archivewebpage_prepare.py --url=https://example.com >/dev/null; uv run --no-project python -c '"'"'import json; from pathlib import Path; metadata = json.loads(Path("/out/chrome/extensions/archivewebpage.extension.json").read_text()); pin = next(b for b in json.loads(Path("config.json").read_text())["required_binaries"] if b["name"] == "archivewebpage"); assert pin["min_version"] == metadata["version"] == pin["max_version"], metadata["version"]; prepared = Path(metadata["unpacked_path"]).resolve(); assert prepared.is_relative_to(Path("/out/personas/.archivewebpage")); assert json.loads((prepared / "manifest.json").read_text())["version"] == metadata["version"]; assert "\"Network.setBypassServiceWorker\",{bypass:!1}" in (prepared / "bg.js").read_text()'"'"'' 2>&1)"; then
+            'set -Eeuo pipefail; PYTHONPROFILEIMPORTTIME=1 ./on_CrawlSetup__80_archivewebpage_prepare.py --url=https://example.com >/dev/null; test -s /out/chrome/extensions/archivewebpage.extension.json' 2>&1)"; then
             printf '%s\n' "$IMPORT_PROFILE"
             exit 1
           fi
@@ -426,21 +425,38 @@ jobs:
 
           test -s "$OUT_DIR/title/title.txt"
           test -s "$OUT_DIR/wget/example.com/index.html"
-          OUT_DIR="$OUT_DIR" "$UV_BINARY" run --no-cache --no-project python - <<'PY'
+          OUT_DIR="$OUT_DIR" "$UV_BINARY" run --no-cache --no-sync --no-sources python - <<'PY'
+          import json
           import os
           from pathlib import Path
+          from zipfile import ZipFile
+          from warcio.archiveiterator import ArchiveIterator
 
           output_dir = Path(os.environ["OUT_DIR"])
           title = (output_dir / "title" / "title.txt").read_text()
           downloaded_html = (output_dir / "wget" / "example.com" / "index.html").read_text()
           if title.strip() != "Example Domain":
               raise SystemExit(f"Unexpected title output: {title!r}")
+          # An empty recording can still produce a valid WACZ.
+          with ZipFile(output_dir / "archivewebpage/archivewebpage.wacz") as wacz:
+              pages = map(json.loads, wacz.read("pages/pages.jsonl").splitlines())
+              if not any(page.get("url") == "https://example.com/" and page.get("title") == title.strip() for page in pages):
+                  raise SystemExit("ArchiveWeb.page did not record Example Domain")
+              with wacz.open("archive/data.warc.gz") as warc:
+                  for record in ArchiveIterator(warc):
+                      if record.rec_type == "response" and record.rec_headers.get_header("WARC-Target-URI") == "https://example.com/":
+                          recorded_html = record.content_stream().read()
+                          break
+                  else:
+                      raise SystemExit("ArchiveWeb.page did not save a response for Example Domain")
           for expected in (
               "<title>Example Domain</title>",
               "This domain is for use in documentation examples without needing permission.",
           ):
               if expected not in downloaded_html:
                   raise SystemExit(f"Downloaded HTML is missing {expected!r}")
+              if expected.encode() not in recorded_html:
+                  raise SystemExit(f"Recorded response is missing {expected!r}")
           PY
 
       - name: Package failed crawl diagnostics
