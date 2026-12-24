@@ -29,6 +29,44 @@
   <link rel="icon" type="image/png" sizes="192x192" href="https://abx-dl.archivebox.io/assets/icon.png">
   <link rel="apple-touch-icon" sizes="180x180" href="https://abx-dl.archivebox.io/assets/apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://archivebox.io/#organization",
+      "name": "ArchiveBox",
+      "url": "https://archivebox.io/",
+      "logo": "https://archivebox.io/assets/icon.png",
+      "sameAs": [
+        "https://github.com/ArchiveBox",
+        "https://x.com/ArchiveBoxApp",
+        "https://www.linkedin.com/company/archivebox/"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://abx-dl.archivebox.io/#website",
+      "url": "https://abx-dl.archivebox.io/",
+      "name": "ArchiveBox",
+      "publisher": {
+        "@id": "https://archivebox.io/#organization"
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://abx-dl.archivebox.io/#application",
+      "name": "abx-dl",
+      "url": "https://abx-dl.archivebox.io/",
+      "inLanguage": "en",
+      "publisher": {
+        "@id": "https://archivebox.io/#organization"
+      }
+    }
+  ]
+}
+</script>
 </head>
 <body>
   <a class="skip-link" href="#readme">Skip to content</a>

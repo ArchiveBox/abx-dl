@@ -22,6 +22,7 @@ output.mkdir(parents=True, exist_ok=True)
 output.joinpath("index.html").write_text(ROOT.joinpath("website/index.html").read_text().replace("<!-- README -->", content))
 output.joinpath("style.css").write_text(ROOT.joinpath("website/style.css").read_text())
 shutil.copytree(ROOT / "website/assets", output / "assets", dirs_exist_ok=True)
-output.joinpath("CNAME").write_text(ROOT.joinpath("website/CNAME").read_text())
+for name in ("CNAME", "robots.txt", "sitemap.xml"):
+    shutil.copyfile(ROOT / "website" / name, output / name)
 output.joinpath(".nojekyll").touch()
 print(f"Built {output / 'index.html'}")
