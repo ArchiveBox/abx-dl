@@ -117,6 +117,14 @@ class _OutputStreamState:
     pending_line: str = ""
     stop_requested: asyncio.Event = field(default_factory=asyncio.Event)
     memory_error: str = ""
+    exited: float = 0
+    timings: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+
+    def elapsed(self, phase: str, start: float, end: float) -> None:
+        # A read or consumer may already be running when the child exits.
+        # Attribute only the part that delayed completion.
+        if self.exited and end > self.exited:
+            self.timings[phase] += end - max(start, self.exited)
 
 
 @dataclass
@@ -1174,11 +1182,13 @@ class ProcessService(BaseService):
             # remote file scans or an interrupt prompt. These can outlive the
             # process by seconds, but completion still needs all their results.
             proc.ended_at = now_iso()
+            exited = stdout_state.exited = stderr_state.exited = time.monotonic()
             # Streaming consumers and both final drains share reader ownership.
             # Shield the whole finish operation: cancelling between its reads
             # and emissions must not strand final stdout bytes or skip stderr.
             stdout_state.stop_requested.set()
             await self._finish_stream_output(stream_task)
+            joined = time.monotonic()
             await self._emit_new_output_lines(
                 event=started_event,
                 proc=proc,
@@ -1195,9 +1205,12 @@ class ProcessService(BaseService):
                 event_class=ProcessStderrEvent,
             )
 
+            drained = time.monotonic()
             returncode = process.returncode if process.returncode is not None else 0
 
             def read_completed_output() -> tuple[str, str, list[OutputFile]]:
+                reading = time.monotonic()
+                stdout_state.elapsed("inventory_queue", drained, reading)
                 # These readers own their inodes even if the hook removed its logs.
                 # Remote reads and close can wait in the kernel after process exit.
                 stdout_reader.seek(0)
@@ -1206,6 +1219,8 @@ class ProcessService(BaseService):
                 stderr = stderr_reader.read()
                 stdout_reader.close()
                 stderr_reader.close()
+                scanning = time.monotonic()
+                stdout_state.elapsed("logs", reading, scanning)
                 # Inventory only new files, after both streams have drained.
                 # Keep the listing and metadata reads off the scheduler together.
                 paths = event._output_paths
@@ -1213,6 +1228,7 @@ class ProcessService(BaseService):
                 if not new_paths:
                     # Even resolving the containment root can cost several
                     # remote lookups. There is nothing to inspect in this case.
+                    stdout_state.elapsed("scan", scanning, time.monotonic())
                     return stdout, stderr, []
                 new_files = scan_output_files(
                     plugin_output_dir,
@@ -1220,9 +1236,11 @@ class ProcessService(BaseService):
                     containment_root=plugin_output_dir.parent,
                     shared_file=partial(self.shared_file, event.env) if self.shared_file else None,
                 )
+                stdout_state.elapsed("scan", scanning, time.monotonic())
                 return stdout, stderr, new_files
 
             stdout, stderr, new_files = await asyncio.to_thread(read_completed_output)
+            inventoried = time.monotonic()
             if stdout_state.memory_error:
                 stderr += "\n" + stdout_state.memory_error + "\n"
 
@@ -1299,6 +1317,8 @@ class ProcessService(BaseService):
             )
 
             def record_completion() -> None:
+                writing = time.monotonic()
+                stdout_state.elapsed("write_queue", recording, writing)
                 write_jsonl(index_path, proc, also_print=self.emit_jsonl)
                 pid_file.unlink(missing_ok=True)
                 if stdout_state.memory_error:
@@ -1309,10 +1329,13 @@ class ProcessService(BaseService):
                 else:
                     stdout_file.unlink(missing_ok=True)
                     stderr_file.unlink(missing_ok=True)
+                stdout_state.elapsed("write", writing, time.monotonic())
 
             # Remote-mount metadata round trips must not stall the event loop that
             # every other hook's readiness, output, and completion share.
+            recording = time.monotonic()
             await asyncio.to_thread(record_completion)
+            recorded = time.monotonic()
 
             completed_event = await self.bus.emit(
                 ProcessCompletedEvent(
@@ -1343,6 +1366,28 @@ class ProcessService(BaseService):
                 ),
             ).now()
             await completed_event.event_results_list()
+
+            if recorded - exited >= 0.1 or os.environ.get("ARCHIVEBOX_PERF_TRACE") == "1":
+                # The wall-clock phases partition the time before dispatch.
+                # Detail fields explain waits inside each phase, including time
+                # spent waiting for a worker or for the event loop to resume.
+                timings = stdout_state.timings
+                for key, duration in stderr_state.timings.items():
+                    timings[key] += duration
+                timings.update(
+                    join=joined - exited,
+                    drain=drained - joined,
+                    inventory=inventoried - drained,
+                    status=recording - inventoried,
+                    record=recorded - recording,
+                    dispatch=time.monotonic() - recorded,
+                )
+                logging.getLogger(__name__).info(
+                    "PERF_TRACE label=hook_exit hook=%s pid=%s %s",
+                    event.hook_name,
+                    process.pid,
+                    " ".join(f"{k}_ms={v * 1000:.2f}" for k, v in timings.items()),
+                )
 
             return action
 
@@ -1551,7 +1596,9 @@ class ProcessService(BaseService):
                     self._memory_check_task = asyncio.create_task(self._run_memory_checks(), context=contextvars.Context())
                 # A brief hook must still receive its first check immediately,
                 # not disappear between two periodic samples.
+                started = time.monotonic()
                 await first_sample
+                state.elapsed("memory", started, time.monotonic())
             while not state.stop_requested.is_set():
                 if check is not None and check.error is not None:
                     raise check.error
@@ -1590,7 +1637,9 @@ class ProcessService(BaseService):
                 # reported its diagnostic. Completion must retain the reason
                 # for an in-flight check, just as it waited for the old check.
                 if check.in_flight is not None:
+                    started = time.monotonic()
                     await asyncio.shield(check.in_flight)
+                    state.elapsed("memory", started, time.monotonic())
                 if check.error is not None:
                     raise check.error
         except asyncio.CancelledError:
@@ -1611,10 +1660,17 @@ class ProcessService(BaseService):
         event_class: type[ProcessStdoutEvent] | type[ProcessStderrEvent] = ProcessStdoutEvent,
     ) -> bool:
         """Emit complete lines read since the last call; return whether any bytes arrived."""
+
         # Each stream has one retained reader; read() already advances it,
         # including after EOF when the child appends more data. Re-seeking on
         # every poll adds remote I/O without changing the read position.
-        read_task = asyncio.get_running_loop().run_in_executor(_PROCESS_CONTROL_EXECUTOR, stdout_reader.read)
+        def read():
+            entered = time.monotonic()
+            data = stdout_reader.read()
+            return data, entered, time.monotonic()
+
+        requested = time.monotonic()
+        read_task = asyncio.get_running_loop().run_in_executor(_PROCESS_CONTROL_EXECUTOR, read)
         cancellation = None
         while not read_task.done():
             try:
@@ -1624,7 +1680,10 @@ class ProcessService(BaseService):
                 # its reader alive until native I/O ends before propagating
                 # cancellation; retain consumed bytes for the next drain.
                 cancellation = error
-        chunk = read_task.result()
+        chunk, entered, finished = read_task.result()
+        state.elapsed("read_queue", requested, entered)
+        state.elapsed("read", entered, finished)
+        state.elapsed("resume", finished, time.monotonic())
         state.pending_line += chunk
         if cancellation is not None:
             raise cancellation
@@ -1662,6 +1721,7 @@ class ProcessService(BaseService):
                 # Background readers can outlive the handler that spawned them.
                 # Emit on the owning bus with explicit ancestry rather than using
                 # event.emit(), whose ambient handler context may already be gone.
+                emitting = time.monotonic()
                 await self.bus.emit(
                     event_class(
                         event_parent_id=event.event_id,
@@ -1673,6 +1733,7 @@ class ProcessService(BaseService):
                         end_ts=now_iso(),
                     ),
                 ).now()
+                state.elapsed("consumers", emitting, time.monotonic())
             except RuntimeError as err:
                 if "event has no bus attached" in str(err):
                     # Stdout progress events are best-effort during shutdown.
