@@ -10,6 +10,7 @@ after the original exited).
 import asyncio
 import os
 import signal
+import sys
 from pathlib import Path
 
 
@@ -37,7 +38,19 @@ def _resolve_recorded_exec(exec_path: str) -> str:
     if not exec_path:
         return ""
     if os.path.isabs(exec_path):
-        return os.path.realpath(exec_path)
+        resolved = os.path.realpath(exec_path)
+        if sys.platform == "darwin":
+            # A framework Python launcher execs Python.app. Only accept the
+            # exact binary in that same framework version, even for a venv.
+            launcher = Path(resolved)
+            version = launcher.parent.parent
+            if (
+                version.parent.name == "Versions"
+                and version.parent.parent.name == "Python.framework"
+                and launcher == version / "bin" / f"python{version.name}"
+            ):
+                return os.path.realpath(version / "Resources/Python.app/Contents/MacOS/Python")
+        return resolved
     return ""
 
 
