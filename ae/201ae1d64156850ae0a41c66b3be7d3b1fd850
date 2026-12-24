@@ -1,0 +1,25 @@
+bin/build_site.py
+  s_70f035f9884125::t_0919e29abd0571 25-26
+website/index.html
+  s_70f035f9884125::t_2de14654eec830 32-69
+website/robots.txt
+  s_70f035f9884125::t_7261ad24c17241 1-4
+website/sitemap.xml
+  s_70f035f9884125::t_2b9960b347e933 1-4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ae201ae1d64156850ae0a41c66b3be7d3b1fd850",
+  "prompts": {},
+  "sessions": {
+    "s_70f035f9884125": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a555-d1d7-7282-8757-dc6e8e57b3e1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
