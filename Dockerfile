@@ -237,6 +237,13 @@ RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-
     && rm -rf /venv/lib/python3.*/site-packages/pip* /venv/lib/python3.*/site-packages/setuptools* /venv/lib/python3.*/site-packages/wheel* /venv/bin/pip /venv/bin/pip3 /venv/bin/pip3.* /venv/bin/wheel \
     # Put package source and checked-hash bytecode in the same compressed layer.
     && PURELIB_DIR="$(/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+    # The wheel supports both Macs and Linux. Only the target's scanner can
+    # run here. Trim before COPY so foreign binaries never enter a layer.
+    && vendor="$PURELIB_DIR/abx_plugins/plugins/storage/vendor" \
+    && scanner="linux/${TARGETARCH/amd64/x86_64}/dfdu" \
+    && test -x "$vendor/$scanner" \
+    && find "$vendor" -type f -name dfdu ! -path "$vendor/$scanner" -delete \
+    && (cd "$vendor" && sha256sum --check --ignore-missing SHA256SUMS) \
     && /venv/bin/python -m compileall --invalidation-mode checked-hash -q "$PURELIB_DIR"
 
 ########################################################################################################
@@ -314,9 +321,11 @@ RUN --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
     # this cleanup until the normal dependency cascade reaches 1.13.89.
     && find "$ABXPKG_LIB_DIR/pnpm/packages/claudecode/node_modules" -type l -name 'claude-code-linux-*-musl' -delete \
     && find "$ABXPKG_LIB_DIR/pnpm/packages/claudecode/node_modules/.pnpm" -maxdepth 1 -type d -name '@anthropic-ai+claude-code-linux-*-musl@*' -exec rm -rf {} + \
+    # Skip debugger source maps bundled with pnpm's compiled JavaScript.
+    && find "$ABXPKG_LIB_DIR/pnpm/packages" -type f \( -name '*.js.map' -o -name '*.mjs.map' -o -name '*.cjs.map' \) -delete \
     # Some upstream distributions include identical compiled assets at multiple
     # paths. Retain every path and byte, sharing their immutable file contents.
-    && hardlink --ignore-time --respect-xattrs --include '\.(so(\.[0-9]+)*|wasm)$' "$ABXPKG_LIB_DIR" \
+    && hardlink --ignore-time --respect-xattrs --include '\.(so(\.[0-9]+)*|wasm|onnx)$' "$ABXPKG_LIB_DIR" \
     && hardlink --respect-xattrs --include '^/usr/(bin|lib/git-core)/(git|git-shell|scalar)$' /usr/bin /usr/lib/git-core \
     && rm -rf /usr/lib/*-linux-gnu/dri /usr/lib/*-linux-gnu/libLLVM*.so* /usr/lib/*-linux-gnu/libz3.so.* \
     && rm -rf /usr/share/icons /usr/share/doc /usr/share/man /usr/share/bash-completion /usr/share/zsh /usr/share/info /usr/share/lintian /usr/share/bug \
