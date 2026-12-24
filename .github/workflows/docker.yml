@@ -353,14 +353,14 @@ jobs:
             --entrypoint /usr/bin/uv '${{ matrix.local_tag }}' run --no-project python -c \
             'from pathlib import Path; from abxpkg.config import load_derived_cache; records = load_derived_cache(Path("/opt/archivebox/lib/env/derived.env")); plans = [projection["validation"] for record in records.values() for projection in record.get("request_exec_projections", {}).values()]; assert plans and {plan["euid"] for plan in plans} == {911}, [(record["bin_name"], projection["validation"]["euid"]) for record in records.values() for projection in record.get("request_exec_projections", {}).values()]'
 
-          # The script's shebang launches abxpkg first; the hook's own Python
-          # process loads pydantic through load_config. Keep the launcher lean
-          # and verify that the hook prepared its real extension output.
+          # Check the exact extension pin shipped in the plugin, so a dependency
+          # bump can't leave a second version behind in the Docker smoke test.
+          # The script's shebang starts abxpkg before the hook's own interpreter.
           if ! IMPORT_PROFILE="$(${DOCKER_BINARY} run --rm --user 911:911 --platform '${{ matrix.platform }}' \
             --env PERSONAS_DIR=/out/personas --env CRAWL_DIR=/out \
             --workdir /venv/lib/python3.13/site-packages/abx_plugins/plugins/archivewebpage \
             --entrypoint /bin/bash '${{ matrix.local_tag }}' -c \
-            'set -Eeuo pipefail; PYTHONPROFILEIMPORTTIME=1 ./on_CrawlSetup__80_archivewebpage_prepare.py --url=https://example.com >/dev/null; uv run --no-project python -c '"'"'import json; from pathlib import Path; metadata = json.loads(Path("/out/chrome/extensions/archivewebpage.extension.json").read_text()); assert metadata["version"] == "0.17.0"; prepared = Path(metadata["unpacked_path"]).resolve(); assert prepared.is_relative_to(Path("/out/personas/.archivewebpage")); assert json.loads((prepared / "manifest.json").read_text())["version"] == metadata["version"]; assert "\"Network.setBypassServiceWorker\",{bypass:!1}" in (prepared / "bg.js").read_text()'"'"'' 2>&1)"; then
+            'set -Eeuo pipefail; PYTHONPROFILEIMPORTTIME=1 ./on_CrawlSetup__80_archivewebpage_prepare.py --url=https://example.com >/dev/null; uv run --no-project python -c '"'"'import json; from pathlib import Path; metadata = json.loads(Path("/out/chrome/extensions/archivewebpage.extension.json").read_text()); pin = next(b for b in json.loads(Path("config.json").read_text())["required_binaries"] if b["name"] == "archivewebpage"); assert pin["min_version"] == metadata["version"] == pin["max_version"], metadata["version"]; prepared = Path(metadata["unpacked_path"]).resolve(); assert prepared.is_relative_to(Path("/out/personas/.archivewebpage")); assert json.loads((prepared / "manifest.json").read_text())["version"] == metadata["version"]; assert "\"Network.setBypassServiceWorker\",{bypass:!1}" in (prepared / "bg.js").read_text()'"'"'' 2>&1)"; then
             printf '%s\n' "$IMPORT_PROFILE"
             exit 1
           fi
