@@ -1120,10 +1120,15 @@ def test_readability_keeps_images_completed_after_live_dom_hooks(tmp_path: Path,
     assert next(result for result in results if result.plugin == "readability").status == "succeeded"
     content = (output_dir / "readability/content.html").read_text()
     assert 'alt="Captured red square"' in content
-    images = list((output_dir / "readability/images").rglob("*.svg"))
+    # Readability links to the retained response body so the article also
+    # renders on peers where the local URL aliases aren't uploaded.
+    images = list((output_dir / "responses/image").rglob("*.svg"))
     assert len(images) == 1
     assert images[0].is_symlink()
-    assert images[0].read_bytes() == image
+    body = images[0].resolve(strict=True)
+    assert body.parent == (output_dir / "responses/all").resolve()
+    assert f'src="../responses/all/{body.name}"' in content
+    assert body.read_bytes() == image
     assert lifecycle.index(("completed", "parse_dom_outlinks")) < lifecycle.index(("started", "readability"))
     assert lifecycle.index(("completed", "responses")) < lifecycle.index(("started", "readability"))
 
