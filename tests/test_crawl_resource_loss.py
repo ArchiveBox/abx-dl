@@ -20,6 +20,7 @@ from abx_dl.events import (
     InstallEvent,
     MachineEvent,
     ProcessCompletedEvent,
+    ProcessKillEvent,
     ProcessStartedEvent,
     SnapshotCompletedEvent,
     SnapshotEvent,
@@ -36,7 +37,12 @@ from abx_dl.services.snapshot_service import SnapshotService
 
 @pytest.mark.parametrize(
     "resource_plugin,loss_phase",
-    [("chrome", "during_snapshot"), ("chrome", "before_admission"), ("chrome_screencast", "during_snapshot")],
+    [
+        ("chrome", "during_snapshot"),
+        ("chrome", "before_admission"),
+        ("chrome", "starting_tab"),
+        ("chrome_screencast", "during_snapshot"),
+    ],
 )
 def test_required_crawl_browser_loss_stops_new_snapshot_admission(
     chrome_pid_file,
@@ -97,7 +103,7 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
                 # Browser setup has its own lifecycle and can outlast the navigation
                 # observer on a cold runner. Arm it only for the first admitted
                 # snapshot, just as we do for a snapshot-scoped browser.
-                if index == 0 and loss_phase == "during_snapshot":
+                if index == 0 and loss_phase != "before_admission":
                     loss = asyncio.create_task(lose_owned_browser(attempt))
                 await attempt.now()
                 await attempt.wait()
@@ -130,16 +136,17 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
         # A real navigation can start only after the shared browser published
         # readiness. Kill its actual owning daemon/tree, as an RSS guard would;
         # never touch a browser found through a global process-name search.
-        if loss_phase == "during_snapshot":
+        if loss_phase != "before_admission":
             assert attempt is not None
-            navigation = await bus.find(
+            hook = "on_Snapshot__01_chrome_tab.daemon.bg" if loss_phase == "starting_tab" else "on_Snapshot__30_chrome_navigate"
+            dependent = await bus.find(
                 ProcessStartedEvent,
                 child_of=attempt,
-                hook_name="on_Snapshot__30_chrome_navigate",
+                hook_name=hook,
                 past=True,
                 future=30.0,
             )
-            assert navigation is not None and navigation.subprocess.returncode is None
+            assert dependent is not None and dependent.subprocess.returncode is None
         launch = await bus.find(ProcessStartedEvent, hook_name=launch_hook, past=True, future=False)
         assert launch is not None and launch.pid and launch.subprocess.returncode is None
         owner = psutil.Process(launch.pid)
@@ -222,7 +229,7 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
                     indent=2,
                 ),
             )
-            expected = (1 if loss_phase == "during_snapshot" else 0) if required else 2
+            expected = (0 if loss_phase == "before_admission" else 1) if required else 2
             assert len(admitted) == expected, "Losing the shared browser admitted another URL against its dead session"
             if not required:
                 # Screencast's CrawlSetup hook legitimately exits after readiness;
@@ -245,7 +252,15 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
                 return
             assert not (output_dir / "1").exists()
             assert len(completed) == expected
-            if expected:
+            if loss_phase == "starting_tab":
+                # Cleanup must stop a tab still waiting for the lost browser,
+                # before it can exhaust its own connection timeout.
+                assert completed[0].snapshot_id == admitted[0] and completed[0].error
+                tab = await bus.find(ProcessStartedEvent, hook_name="on_Snapshot__01_chrome_tab.daemon.bg", past=True, future=False)
+                assert tab is not None
+                assert await bus.find(ProcessKillEvent, pid=tab.pid, past=True, future=False) is not None
+                assert not await bus.find(ProcessStartedEvent, hook_name="on_Snapshot__30_chrome_navigate", past=True, future=False)
+            elif expected:
                 assert completed[0].snapshot_id == admitted[0] and completed[0].error
                 # Losing a required browser is not a user's choice to skip the
                 # foreground hook. Its interrupted attempt must remain failed.

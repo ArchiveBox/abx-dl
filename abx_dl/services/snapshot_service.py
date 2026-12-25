@@ -498,7 +498,18 @@ class SnapshotService(BaseService):
         async def on_SnapshotEvent__hook(event: SnapshotEvent) -> None:
             if event.output_dir != str(self.output_dir) or event.snapshot_id != self.snapshot.id:
                 return
-            if await self.should_abort():
+
+            async def should_stop() -> bool:
+                # A required resource can disappear while a dependent daemon is
+                # starting. Release its readiness wait so cleanup can stop it,
+                # while still allowing consumers of settled files to run.
+                return (
+                    event._force_stop_signal.is_set()
+                    or (not plugin.config.wait_for_background_cleanup and self._capture_stopped())
+                    or await self.should_abort()
+                )
+
+            if await should_stop():
                 return
             plugin_config = await self._runnable_hook_config(plugin, hook)
             if plugin_config is None:
@@ -522,12 +533,12 @@ class SnapshotService(BaseService):
             # consumer failure before the remaining file readers can run.
             if not event._background_cleaned and (groups := plugin.config.hook_wait_for_output_groups.get(hook.name)):
                 await self._wait_for_hook_outputs(event, groups)
-            if event._force_stop_signal.is_set() or await self.should_abort():
+            if await should_stop():
                 return
             plugin_output_dir = self.output_dir / plugin.name
             if prepared := patterns.prepared_dirs.get(plugin_output_dir):
                 await prepared.wait()
-                if event._force_stop_signal.is_set() or await self.should_abort():
+                if await should_stop():
                     return
             if patterns.matches.get((plugin.name, hook.name)) is False:
                 pattern = plugin.config.input_url_patterns[hook.name]
@@ -615,7 +626,7 @@ class SnapshotService(BaseService):
                         if not waiter.done():
                             waiter.cancel()
                     await asyncio.gather(started, force_stopped, return_exceptions=True)
-                if event._force_stop_signal.is_set() or await self.should_abort():
+                if await should_stop():
                     return
                 if started_process is None:
                     raise RuntimeError(f"Background hook {hook.name} did not start")
@@ -626,7 +637,7 @@ class SnapshotService(BaseService):
                     await wait_for_process_ready(
                         started_process,
                         started_wait_timeout,
-                        self.should_abort,
+                        should_stop,
                     )
                 except ProcessExitedBeforeReadyError:
                     # Process completion retains the actual failed result. An
