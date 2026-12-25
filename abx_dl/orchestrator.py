@@ -8,7 +8,7 @@ the entire lifecycle. Everything else is driven by services reacting to events.
 Full event tree for a typical run::
 
     InstallEvent                                # dependency preflight
-    └── BinaryRequestEvent × N                  # config.json required_binaries
+    └── BinaryRequestEvent × N                  # config.json binaries
 
     CrawlEvent                                  # internal lifecycle root
     ├── CrawlSetupEvent                         # plugin on_CrawlSetup hooks run here
@@ -38,7 +38,7 @@ Full event tree for a typical run::
 Result collection:
 - ArchiveResultEvents are only emitted during the snapshot phase (under
   CrawlStartEvent → SnapshotEvent).
-- Install preflight resolves ``required_binaries`` through abxpkg and projects
+- Install preflight resolves ``binaries`` through abxpkg and projects
   the resulting runtime environment before any hooks start.
 - Crawl setup hooks emit no stdout JSONL records. Snapshot hooks emit
   ``ArchiveResult`` and may also emit ``Snapshot`` and ``Tag``.
@@ -110,7 +110,7 @@ from .services import (
 
 def get_install_plugins(catalog: PluginCatalog) -> list[Plugin]:
     """Return plugins that declare required binaries for the install phase."""
-    return [plugin for plugin in catalog.values() if plugin.config.required_binaries]
+    return [plugin for plugin in catalog.values() if plugin.config.binaries]
 
 
 def get_phase_hooks(catalog: PluginCatalog, phase: str) -> list[tuple[Plugin, Hook]]:
@@ -161,7 +161,7 @@ def compute_install_phase_timeout(plugins: list[Plugin], config: dict[str, Any] 
     lane_budgets: dict[str, int] = {}
     for plugin in plugins:
         plugin_timeout = get_plugin_timeout(plugin, config)
-        for record in plugin.config.required_binaries:
+        for record in plugin.config.binaries:
             request_budget = max(plugin_timeout, get_binary_request_install_timeout(record, config))
             lane_budgets[record.name] = lane_budgets.get(record.name, 0) + request_budget
     return max(float(max(lane_budgets.values(), default=0)), 60.0)
@@ -180,7 +180,7 @@ async def install_plugins(
     """Run only the dependency preflight on an existing bus or a temporary one.
 
     This emits InstallEvent, which resolves enabled plugins'
-    ``config.json > required_binaries`` through abxpkg, without starting the
+    ``config.json > binaries`` through abxpkg, without starting the
     later ``on_CrawlSetup__*`` or ``on_Snapshot__*`` plugin phases.
     """
     if not catalog:

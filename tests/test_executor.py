@@ -256,7 +256,7 @@ def test_iter_plugin_command_returns_stdout_and_accepts_stdin(tmp_path):
         name="example",
         plugin_name="example",
         path=script,
-        args=["fixed"],
+        args=("fixed",),
     )
 
     lines = list(
@@ -750,7 +750,7 @@ def test_required_binary_requests_preserve_extra_config_fields() -> None:
 
     requests = get_required_binary_requests(
         plugin,
-        plugin.config.required_binaries,
+        plugin.config.binaries,
         overrides=get_initial_env(),
         derived_overrides={},
         run_output_dir=Path.cwd(),
@@ -772,7 +772,7 @@ def test_required_binary_requests_preserve_extra_config_fields() -> None:
     sonic_plugin = PluginCatalog.discover(runtime="archivebox")["search_backend_sonic"]
     sonic_request = get_required_binary_requests(
         sonic_plugin,
-        sonic_plugin.config.required_binaries,
+        sonic_plugin.config.binaries,
         overrides=get_initial_env(),
         derived_overrides={},
         run_output_dir=Path.cwd(),
@@ -3123,12 +3123,12 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
     output_dir = tmp_path / "capture"
     producer = tmp_path / "plugins" / "navigation"
     consumer = tmp_path / "plugins" / "consumer"
-    producer.mkdir(parents=True)
-    consumer.mkdir()
+    (producer / "hooks").mkdir(parents=True)
+    (consumer / "hooks").mkdir(parents=True)
     hook = "on_Snapshot__53_consume"
     reason = "No matching input URL"
     nav = {"url": url, "finalUrl": url} if navigation != "unknown" else {"url": url}
-    produce = producer / "on_Snapshot__09_navigate.py"
+    produce = producer / "hooks/on_Snapshot__09_navigate.py"
     produce.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath('navigation.json').write_text({json.dumps(nav)!r})\n")
     produce.chmod(0o755)
     (consumer / "config.json").write_text(
@@ -3148,7 +3148,7 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
             },
         ),
     )
-    consume = consumer / f"{hook}.py"
+    consume = consumer / "hooks" / f"{hook}.py"
     line = json.dumps({"type": "ArchiveResult", "status": "noresults", "output_str": reason})
     consume.write_text(f"#!{sys.executable}\nprint({line!r})\n")
     consume.chmod(0o755)
@@ -3212,7 +3212,8 @@ def test_snapshot_hook_waits_only_for_started_output_producers(tmp_path: Path, h
         directory.mkdir(parents=True, exist_ok=True)
         config["properties"] = {f"{plugin.upper()}_ENABLED": {"type": "boolean", "default": True}}
         (directory / "config.json").write_text(json.dumps(config))
-        path = directory / f"{name}.py"
+        (directory / "hooks").mkdir(exist_ok=True)
+        path = directory / "hooks" / f"{name}.py"
         path.write_text(f"#!{sys.executable}\n{source}")
         path.chmod(0o755)
 
@@ -3800,7 +3801,7 @@ def test_managed_launcher_does_not_pin_later_discovery(tmp_path: Path) -> None:
     def request_name(path: Path) -> str:
         return get_required_binary_requests(
             plugin,
-            plugin.config.required_binaries,
+            plugin.config.binaries,
             overrides={**get_initial_env(), "GALLERYDL_BINARY": str(path)},
         )[0]["name"]
 

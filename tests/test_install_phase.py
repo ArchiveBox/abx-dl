@@ -110,7 +110,7 @@ def test_install_event_resolves_plugin_binaries_in_config_order(tmp_path: Path) 
         name="ordered",
         path=plugin_dir,
         config=PluginConfig(
-            required_binaries=[
+            binaries=[
                 RequiredBinary(name="bash"),
                 RequiredBinary(name="sh", binproviders="env"),
             ],
@@ -118,7 +118,7 @@ def test_install_event_resolves_plugin_binaries_in_config_order(tmp_path: Path) 
     )
     request_records = get_required_binary_requests(
         plugin,
-        plugin.config.required_binaries,
+        plugin.config.binaries,
         overrides=get_initial_env(),
         derived_overrides={},
         run_output_dir=tmp_path / "run",
@@ -190,7 +190,7 @@ def test_install_event_does_not_feed_derived_binary_paths_back_into_requests(tmp
         path=plugin_dir,
         config=PluginConfig(
             properties=properties,
-            required_binaries=[
+            binaries=[
                 RequiredBinary(name="{BASH_BINARY}", binproviders="env"),
                 RequiredBinary(name="{BASH_BINARY}", binproviders="env"),
             ],
@@ -307,16 +307,18 @@ def test_install_event_preserves_binary_overrides_and_plugin_context(tmp_path: P
     # The uv install pin must not impose an upper bound on an existing OpenDataLoader.
     opendataloader_request = next(event for event in request_events if event.name == "opendataloader-pdf")
     opendataloader_binary = next(
-        binary for binary in selected["opendataloader"].config.required_binaries if binary.name == "{OPENDATALOADER_BINARY}"
+        binary for binary in selected["opendataloader"].config.binaries if binary.name == "{OPENDATALOADER_BINARY}"
     )
     assert opendataloader_binary.min_version
     assert opendataloader_binary.max_version is None
     assert opendataloader_request.min_version == opendataloader_binary.min_version
     assert opendataloader_request.max_version == opendataloader_binary.max_version
     assert opendataloader_request.overrides is not None
+    assert opendataloader_binary.overrides is not None
     assert opendataloader_request.overrides["uv"]["install_args"] == opendataloader_binary.overrides["uv"]["install_args"]
+    assert opendataloader_request.overrides["uv"]["install_args"][0].startswith("opendataloader-pdf==")
     # The extension requires an exact version for its checksummed archive.
-    extension = next(binary for binary in selected["archivewebpage"].config.required_binaries if binary.name == "archivewebpage")
+    extension = next(binary for binary in selected["archivewebpage"].config.binaries if binary.name == "archivewebpage")
     extension_request = next(event for event in request_events if event.name == "archivewebpage")
     assert extension.min_version
     assert extension.max_version == extension.min_version
@@ -514,7 +516,7 @@ def test_install_event_resolves_real_plugin_override_paths(tmp_path: Path) -> No
     asyncio.run(run())
 
     request = next(event for event in request_events if event.name == "feedparser")
-    required_binary = next(binary for binary in plugin.config.required_binaries if binary.name == "feedparser")
+    required_binary = next(binary for binary in plugin.config.binaries if binary.name == "feedparser")
     expected_uv_overrides = dict(required_binary.overrides["uv"])
     expected_uv_overrides["install_root"] = str(managed_lib_dir / "uv" / "packages" / "parse_rss_urls-6.0.14")
     assert request.binproviders == "env,uv"

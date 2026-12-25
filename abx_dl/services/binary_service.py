@@ -182,7 +182,7 @@ class PluginBinariesService(BaseService):
             plugin_output_dir = self.output_dir / plugin.name
             for record in get_required_binary_requests(
                 plugin,
-                plugin.config.required_binaries,
+                plugin.config.binaries,
                 overrides=current_user_config.model_dump(mode="json"),
                 derived_overrides=current_derived_config,
                 run_output_dir=self.output_dir,
@@ -278,7 +278,7 @@ class PluginBinaryEnvService(BaseService):
             )
         ).to_env()
         matching_keys: list[str] = []
-        for spec in plugin.config.required_binaries:
+        for spec in plugin.config.binaries:
             template_name = spec.name.strip()
             match = _TEMPLATE_NAME_RE.fullmatch(template_name)
             if match is None:
