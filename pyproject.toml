@@ -133,17 +133,12 @@ explicit_package_bases = true
 
 [tool.pyright]
 include = [
+    "bin",
+    "conftest.py",
+    "pdm_build.py",
     "abx_dl",
     "tests",
     "server",
-]
-extraPaths = [
-    "abx-plugins",
-    "../abx-plugins",
-    "abxpkg",
-    "../abxpkg",
-    "abxbus",
-    "../abxbus",
 ]
 exclude = [
     ".venv",
