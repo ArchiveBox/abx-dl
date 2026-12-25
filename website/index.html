@@ -107,26 +107,7 @@ Preserve site-specific navigation/content. Each site builds locally; no sync ser
   <div class="abx-footer-local"><a href="https://github.com/ArchiveBox/abx-dl/blob/main/README.md">Edit this page on GitHub</a></div>
   <div class="abx-footer-bottom"><p>Built in the open. Supported by our community.</p><p><a href="https://github.com/ArchiveBox">GitHub organization</a> · <a href="https://github.com/ArchiveBox/ArchiveBox/wiki/Security-Overview">Security &amp; privacy</a> · <a href="https://archivebox.io">ArchiveBox.io ↗</a></p></div>
 </footer>
-<script>
-(() => {
-  const menu = document.querySelector('.abx-apps');
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && menu?.open) { menu.open = false; menu.querySelector('summary').focus(); }
-  });
-  document.addEventListener('click', event => { if (menu?.open && !menu.contains(event.target)) menu.open = false; });
-  function revealAnchor() {
-    let target;
-    try { target = document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch { return; }
-    if (!target) return;
-    let details = target.closest('details');
-    let opened = false;
-    while (details) { if (!details.open) { details.open = true; opened = true; } details = details.parentElement.closest('details'); }
-    if (opened) requestAnimationFrame(() => target.scrollIntoView());
-  }
-  addEventListener('hashchange', revealAnchor);
-  revealAnchor();
-})();
-</script>
+<script src="assets/chrome.js"></script>
 <!-- END ARCHIVEBOX FOOTER -->
 </body>
 </html>

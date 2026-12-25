@@ -24,6 +24,16 @@ repos:
 
   - repo: local
     hooks:
+      - id: oxlint
+        name: oxlint
+        entry: >-
+          uv run --no-sync --no-sources abxpkg
+          --install --binproviders=env,pnpm --min-version=1.98.0
+          --overrides='{"pnpm":{"install_args":["oxlint@1.98.0"],"postinstall_scripts":true}}'
+          run oxlint --deny-warnings
+        language: system
+        files: \.[cm]?[jt]sx?$
+        require_serial: true
       - id: ruff-format
         name: ruff-format
         entry: uv run --locked --no-sources ruff format
