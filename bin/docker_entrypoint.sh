@@ -24,7 +24,13 @@ if (( EUID == 0 )); then
         chown -h "$ARCHIVEBOX_USER:$target_gid" "$path" 2>/dev/null || continue
         chmod u+rwx,g+rwx "$path" 2>/dev/null || true
     done
-    exec setpriv --reuid="$ARCHIVEBOX_USER" --regid="$target_gid" --init-groups "$0" "$@"
+    # --init-groups discards Docker's group_add, including the host's render
+    # group. Keep explicitly supplied groups without inheriting root's GID.
+    runtime_groups="$(id -G "$ARCHIVEBOX_USER")"
+    for gid in "${GROUPS[@]}"; do
+        if [[ "$gid" != 0 ]]; then runtime_groups+=" $gid"; fi
+    done
+    exec setpriv --reuid="$ARCHIVEBOX_USER" --regid="$target_gid" --groups="${runtime_groups// /,}" "$0" "$@"
 fi
 
 # /out may be a remote archive. Docker provides local shared memory even
