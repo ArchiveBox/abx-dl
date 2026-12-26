@@ -11,11 +11,12 @@ import sys
 import tempfile
 import select
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from threading import Lock
 from typing import BinaryIO, ClassVar, Literal, TextIO
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
@@ -367,6 +368,34 @@ def _enforce_memory_limits(checks: list[_HookMemoryCheck]) -> list[str | Excepti
     if killed:
         _wait_for_killed_descendants(killed)
     return results
+
+
+# Concurrent snapshots can use separate event loops but share the same PID
+# namespace. Collect only checks already waiting when the memory worker starts.
+# A hook arriving during a census must get a fresh one that includes its PID.
+_memory_batch_lock = Lock()
+_pending_checks: list[_HookMemoryCheck] = []
+_pending_results: Future[list[str | Exception]]
+
+
+def _sample_pending_checks() -> list[str | Exception]:
+    with _memory_batch_lock:
+        batch = _pending_checks.copy()
+        _pending_checks.clear()
+    return _enforce_memory_limits(batch)
+
+
+async def _sample_memory_checks(checks: list[_HookMemoryCheck]) -> list[str | Exception]:
+    global _pending_results
+    with _memory_batch_lock:
+        start = len(_pending_checks)
+        if not start:
+            _pending_results = _PROCESS_MEMORY_EXECUTOR.submit(_sample_pending_checks)
+        _pending_checks.extend(checks)
+        future = _pending_results
+    # Cancelling one snapshot must not cancel the other snapshots' guard.
+    results = await asyncio.shield(asyncio.wrap_future(future))
+    return results[start : start + len(checks)]
 
 
 def _open_process_spawn_files(
@@ -1545,7 +1574,7 @@ class ProcessService(BaseService):
                 for check in checks:
                     check.in_flight = loop.create_future()
                 try:
-                    results = await loop.run_in_executor(_PROCESS_MEMORY_EXECUTOR, _enforce_memory_limits, checks)
+                    results = await _sample_memory_checks(checks)
                 except Exception as error:
                     results = [error] * len(checks)
                 for check, result in zip(checks, results, strict=True):

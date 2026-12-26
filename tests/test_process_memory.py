@@ -238,3 +238,37 @@ def test_shared_memory_check_stops_only_the_tree_that_grows(tmp_path: Path) -> N
             await bus.destroy(clear=False)
 
     asyncio.run(run())
+
+
+def test_concurrent_snapshots_keep_their_own_memory_results(tmp_path: Path) -> None:
+    hook = PluginCatalog.discover()["parse_txt_urls"].filter_hooks("Snapshot")[0]
+    source = tmp_path / "links.txt"
+    url = "https://www.wikipedia.org/"
+    source.write_text(f"{url}\n" * 100_000)
+
+    async def capture(number: int) -> None:
+        root = tmp_path / str(number)
+        bus = create_bus(total_timeout=30, name=f"memory_concurrent_{number}")
+        try:
+            result = await execute_hook(
+                hook,
+                output_dir=root / hook.plugin_name,
+                env={**os.environ, "SNAP_DIR": str(root), "MEMORY_LIMIT": "1" if number % 2 else str(2 * 1024**3)},
+                arguments={"url": source.as_uri()},
+                bus=bus,
+            )
+            if number % 2:
+                assert result.exit_code != 0
+                assert "memory limit exceeded" in result.stderr
+            else:
+                assert result.exit_code == 0, result.stderr
+                lines = (root / hook.plugin_name / "urls.jsonl").read_text().splitlines()
+                assert [json.loads(line)["url"] for line in lines] == [url]
+        finally:
+            await bus.destroy()
+
+    async def run() -> None:
+        # Separate buses run the same hook, but only half should be stopped.
+        await asyncio.gather(*(capture(i) for i in range(4)))
+
+    asyncio.run(run())
