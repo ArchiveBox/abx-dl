@@ -91,6 +91,23 @@ jobs:
           mkdir -p "$ABX_DL_DOCS_OUTPUT_DIR"
           $UV_BINARY run --no-cache --no-sync --no-sources pytest -vv --tb=long --durations=0 -m "not docker_required" README.md AGENTS.md CLAUDE.md skills
 
+      - name: Wait for the matching Docker build
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          # The scheduled run can start before push CI publishes the image for
+          # this SHA. Wait on that producer only, then verify the image below.
+          while true; do
+            run="$("$GH_BINARY" run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+              --commit "$GITHUB_SHA" --event push --limit 1 --json databaseId,status \
+              --jq '.[] | select(.status != "completed") | .databaseId')"
+            [[ -n "$run" ]] || break
+            echo "Waiting for CI run $run to finish publishing the image"
+            sleep 20
+          done
+
       - name: Test Docker documentation commands
         run: |
           set -Eeuo pipefail
