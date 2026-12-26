@@ -2693,9 +2693,11 @@ def test_crawl_runs_real_background_wget_through_cleanup(tmp_path: Path) -> None
     assert (output_dir / "wget" / "archivebox.io" / "tests" / "index.html").is_file() and not _pid_is_alive(started[0].pid)
 
 
+@pytest.mark.parametrize("abort_during_cleanup", [False, True])
 def test_process_kill_uses_live_subprocess_handle_when_pid_file_validation_fails(
     tmp_path: Path,
     httpserver: HTTPServer,
+    abort_during_cleanup: bool,
 ) -> None:
     plugin = PluginCatalog.discover()["wget"]
     stream_url, response_started, release_response = _streaming_http_response(httpserver, "/live-handle")
@@ -2734,16 +2736,28 @@ def test_process_kill_uses_live_subprocess_handle_when_pid_file_validation_fails
 
         os.utime(started_process.pid_file, (1, 1))
         try:
-            await bus.emit(
+            kill = bus.emit(
                 ProcessKillEvent(
                     plugin_name=started_process.plugin_name,
                     hook_name=started_process.hook_name,
                     pid=started_process.pid,
-                    grace_period=1.0,
-                    event_timeout=10.0,
+                    grace_period=60.0 if abort_during_cleanup else 1.0,
+                    event_timeout=70.0 if abort_during_cleanup else 10.0,
                     event_parent_id=started_process.event_id,
                 ),
-            ).now()
+            )
+            if abort_during_cleanup:
+                # wget ignores the normal cleanup SIGTERM. Interrupt that
+                # already-running wait while the HTTP response is still open.
+                stopping = asyncio.ensure_future(kill.now())
+                done, _ = await asyncio.wait([stopping], timeout=0.2)
+                assert not done and started_process.subprocess.returncode is None
+                crawl = await bus.find(CrawlEvent, past=True, future=False)
+                assert isinstance(crawl, CrawlEvent)
+                await bus.emit(CrawlAbortEvent(event_parent_id=crawl.event_id)).now()
+                await asyncio.wait_for(stopping, timeout=25)
+            else:
+                await kill.now()
         finally:
             release_response.set()
 

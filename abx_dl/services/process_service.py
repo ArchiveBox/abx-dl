@@ -1544,6 +1544,7 @@ class ProcessService(BaseService):
             await graceful_kill_process(
                 started_process.subprocess,
                 grace_period=grace_period,
+                abort_signal=self._abort_signal,
             )
             return
 

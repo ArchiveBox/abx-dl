@@ -198,6 +198,7 @@ async def graceful_kill_process(
     process: asyncio.subprocess.Process,
     *,
     grace_period: float = GRACEFUL_SHUTDOWN_TIMEOUT,
+    abort_signal: asyncio.Event | None = None,
 ) -> None:
     """Graceful shutdown of a live asyncio subprocess: SIGTERM → wait → SIGKILL.
 
@@ -220,7 +221,21 @@ async def graceful_kill_process(
         return  # already dead
 
     try:
-        await asyncio.wait_for(process.wait(), timeout=grace_period)
+        if abort_signal is not None and grace_period > GRACEFUL_SHUTDOWN_TIMEOUT:
+            # Finite downloads intentionally ignore SIGTERM during normal
+            # cleanup. A later abort must shorten that same wait, even when
+            # cleanup started before the user opened the interrupt prompt.
+            async with asyncio.timeout(grace_period):
+                exited = asyncio.create_task(process.wait())
+                aborted = asyncio.create_task(abort_signal.wait())
+                try:
+                    await asyncio.wait((exited, aborted), return_when=asyncio.FIRST_COMPLETED)
+                    await asyncio.wait_for(exited, timeout=GRACEFUL_SHUTDOWN_TIMEOUT)
+                finally:
+                    aborted.cancel()
+                    exited.cancel()
+        else:
+            await asyncio.wait_for(process.wait(), timeout=grace_period)
         return  # exited cleanly
     except TimeoutError:
         pass
