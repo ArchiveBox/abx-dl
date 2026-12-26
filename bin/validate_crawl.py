@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 from abx_dl.catalog import PluginCatalog
+from abx_dl.services.snapshot_service import _matches_input_url
 
 
 SUCCESS_STATUSES = {"succeeded", "noresult", "noresults"}
@@ -39,9 +40,11 @@ def validate_crawl_isolation(
     records: list[dict[str, object]],
     *,
     snapshot_count: int,
+    plugins: PluginCatalog | None = None,
 ) -> None:
     """Validate the ownership handoff for crawl-scoped browser setup."""
     results = [record for record in records if record.get("type") == "ArchiveResult"]
+    urls = {record["id"]: record["url"] for record in records if record.get("type") == "Snapshot"}
     unexpected_skips = []
     chrome_owner_skips = []
     ublock_config_skips = []
@@ -54,6 +57,13 @@ def validate_crawl_isolation(
             continue
         if owner == UBLOCK_SNAPSHOT_CONFIG and record.get("output_str") == CRAWL_ISOLATION_NOOP:
             ublock_config_skips.append(record)
+            continue
+        # A provider excluded before launch still owes a result. Only accept
+        # its declared reason for a URL the scheduler can definitively rule out.
+        plugin = plugins.get(owner[0]) if plugins else None
+        pattern = plugin.config.input_url_patterns.get(owner[1]) if plugin else None
+        url = urls.get(record.get("snapshot_id"))
+        if pattern and isinstance(url, str) and record.get("output_str") == pattern.noresults and _matches_input_url(url, pattern) is False:
             continue
         unexpected_skips.append((*owner, record.get("output_str")))
     if unexpected_skips:
@@ -179,7 +189,7 @@ def main() -> None:
     if failures:
         raise SystemExit(f"Unsuccessful ArchiveResult records: {failures}")
 
-    validate_crawl_isolation(records, snapshot_count=len(snapshots))
+    validate_crawl_isolation(records, snapshot_count=len(snapshots), plugins=selected_plugins)
 
     for dom_path in output_dir.glob("dom/output.html"):
         dom = dom_path.read_text()
