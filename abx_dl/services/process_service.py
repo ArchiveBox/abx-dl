@@ -73,9 +73,11 @@ STDOUT_POLL_INTERVAL = 0.05
 STDOUT_IDLE_POLL_INTERVAL = 0.5
 # Local process logs and RSS guards must not queue behind archive filesystem
 # work: enough blocked remote index appends can occupy every default worker,
-# hiding completed hook output and delaying memory enforcement. Share one
-# control worker per process, rather than creating threads for every hook.
-_PROCESS_CONTROL_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abx-process-control")
+# hiding completed hook output and delaying memory enforcement. Keep their
+# workers separate too: a PID census or a wait for killed descendants must
+# never hold up the final stdout drain of every other hook in the process.
+_PROCESS_MEMORY_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abx-process-memory")
+_PROCESS_OUTPUT_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abx-process-output")
 SHELL_SIGNAL_STDERR_RE = re.compile(r"(?:Terminated|Killed):\s*(\d+)")
 POLITE_CLEANUP_SIGNAL_EXIT_CODES = {
     -signal.SIGINT,
@@ -1543,7 +1545,7 @@ class ProcessService(BaseService):
                 for check in checks:
                     check.in_flight = loop.create_future()
                 try:
-                    results = await loop.run_in_executor(_PROCESS_CONTROL_EXECUTOR, _enforce_memory_limits, checks)
+                    results = await loop.run_in_executor(_PROCESS_MEMORY_EXECUTOR, _enforce_memory_limits, checks)
                 except Exception as error:
                     results = [error] * len(checks)
                 for check, result in zip(checks, results, strict=True):
@@ -1670,7 +1672,7 @@ class ProcessService(BaseService):
             return data, entered, time.monotonic()
 
         requested = time.monotonic()
-        read_task = asyncio.get_running_loop().run_in_executor(_PROCESS_CONTROL_EXECUTOR, read)
+        read_task = asyncio.get_running_loop().run_in_executor(_PROCESS_OUTPUT_EXECUTOR, read)
         cancellation = None
         while not read_task.done():
             try:
