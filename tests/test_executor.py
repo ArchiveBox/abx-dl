@@ -3076,7 +3076,7 @@ def test_snapshot_input_url_patterns_use_final_document_on_http_error(tmp_path: 
     navigated = [result for result in results if result.hook_name == "on_Snapshot__30_chrome_navigate"]
     assert navigated and all(result.status == "failed" for result in navigated)
     (provider,) = (result for result in results if result.plugin == "figma")
-    assert (provider.status, provider.output_str) == ("noresults", "Not a Figma document")
+    assert (provider.status, provider.output_str) == ("skipped", "Not a Figma document")
     records = list(map(json.loads, (output_dir / "index.jsonl").read_text().splitlines()))
     assert any(row.get("type") == "ArchiveResult" and row.get("id") == provider.id for row in records)
     assert not any(row.get("type") == "Process" and row.get("plugin") == "figma" for row in records)
@@ -3103,7 +3103,7 @@ def test_snapshot_input_url_patterns_use_cached_page_on_connection_failure(tmp_p
     navigated = [result for result in results if result.hook_name == "on_Snapshot__30_chrome_navigate"]
     assert navigated and all(result.status == "failed" and "net::ERR_CONNECTION_" in result.output_str for result in navigated)
     (provider,) = (result for result in results if result.plugin == "figma")
-    assert (provider.status, provider.output_str) == ("noresults", "Not a Figma document")
+    assert (provider.status, provider.output_str) == ("skipped", "Not a Figma document")
     records = list(map(json.loads, (output_dir / "index.jsonl").read_text().splitlines()))
     assert any(row.get("type") == "ArchiveResult" and row.get("id") == provider.id for row in records)
     assert not any(row.get("type") == "Process" and row.get("plugin") == "figma" for row in records)
@@ -3195,13 +3195,16 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
     assert len(completed) == 1 and not completed[0].error
     (result,) = (event for event in results if event.plugin == "consumer")
     assert result.snapshot_id == completed[0].snapshot_id
-    assert (result.hook_name, result.status, result.output_str) == (hook, "noresults", reason)
+    # Only fresh navigation lets the runner skip the hook. Otherwise the
+    # hook's own status must survive even when its message is identical.
+    expected_status = "skipped" if navigation == "fresh" else "noresults"
+    assert (result.hook_name, result.status, result.output_str) == (hook, expected_status, reason)
     assert [file.path for file in result.output_files] == (["previous.txt"] if navigation == "retained-output" else [])
     indexed = list(map(json.loads, (output_dir / "index.jsonl").read_text().splitlines()))
     assert any(record.get("type") == "Process" and record.get("plugin") == "consumer" for record in indexed) == (navigation != "fresh")
     (result_record,) = (record for record in indexed if record.get("type") == "ArchiveResult" and record.get("plugin") == "consumer")
     assert (result_record["id"], result_record["snapshot_id"]) == (result.id, result.snapshot_id)
-    assert (result_record["hook_name"], result_record["status"], result_record["output_str"]) == (hook, "noresults", reason)
+    assert (result_record["hook_name"], result_record["status"], result_record["output_str"]) == (hook, expected_status, reason)
     assert [file["path"] for file in result_record["output_files"]] == [file.path for file in result.output_files]
     assert result_record in list(map(json.loads, capsys.readouterr().out.splitlines()))
     assert json.loads((output_dir / "navigation" / "navigation.json").read_text()) == nav

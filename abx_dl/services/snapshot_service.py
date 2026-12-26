@@ -542,11 +542,13 @@ class SnapshotService(BaseService):
                     return
             if patterns.matches.get((plugin.name, hook.name)) is False:
                 pattern = plugin.config.input_url_patterns[hook.name]
+                # Config ruled out extraction. The noresults field supplies
+                # the reason, while a hook that actually runs owns its status.
                 ar = ArchiveResult(
                     snapshot_id=self.snapshot.id,
                     plugin=plugin.name,
                     hook_name=hook.name,
-                    status="noresults",
+                    status="skipped",
                     output_str=pattern.noresults,
                 )
                 if await asyncio.to_thread(_write_unrelated_input_result, self.output_dir, ar, also_print=self.emit_jsonl):
