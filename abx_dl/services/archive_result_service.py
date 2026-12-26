@@ -112,6 +112,31 @@ class ArchiveResultService(BaseService):
         self.bus.on(ProcessStdoutEvent, self.on_ProcessStdoutEvent)
         self.bus.on(ProcessCompletedEvent, self.on_ProcessCompletedEvent)
 
+    def _process_context(
+        self,
+        event: ProcessStdoutEvent | ProcessCompletedEvent,
+    ) -> tuple[ProcessStartedEvent | None, ProcessEvent, SnapshotEvent | None]:
+        # Every line and exit names its own attempt. Walking that chain costs
+        # the same on the last URL of a crawl as on the first. A spawn failure
+        # is emitted directly by ProcessEvent, before there is a started event.
+        history = self.bus.event_history
+        parent = history.get(event.event_parent_id or "")
+        started = parent if isinstance(parent, ProcessStartedEvent) else None
+        process = history.get(started.event_parent_id or "") if started else parent
+        assert isinstance(process, ProcessEvent)
+
+        # Retries are children of the preceding attempt. Keep the actual
+        # attempt for output attribution, following parents only for ownership.
+        owner = process
+        while owner.event_parent_id:
+            ancestor = history.get(owner.event_parent_id)
+            if isinstance(ancestor, SnapshotEvent):
+                return started, process, ancestor
+            assert isinstance(ancestor, ProcessEvent)
+            owner = ancestor
+        # Standalone execute_hook() also uses the capture bus.
+        return started, process, None
+
     async def on_ProcessStdoutEvent(self, event: ProcessStdoutEvent) -> None:
         """Handle inline ArchiveResult records from hook stdout.
 
@@ -126,31 +151,10 @@ class ArchiveResultService(BaseService):
         archive_result_payload: dict[str, Any] = {str(key): value for key, value in record.items()}
         if "type" not in archive_result_payload or archive_result_payload["type"] != "ArchiveResult":
             return
-        started_process = await self.bus.find(
-            ProcessStartedEvent,
-            past=True,
-            future=False,
-            where=lambda candidate: self.bus.event_is_parent_of(candidate, event),
-        )
-        assert isinstance(started_process, ProcessStartedEvent)
-        process_event = await self.bus.find(
-            ProcessEvent,
-            past=True,
-            future=False,
-            where=lambda candidate: self.bus.event_is_parent_of(candidate, started_process),
-        )
-        assert isinstance(process_event, ProcessEvent)
-        # Standalone execute_hook() can share the capture bus without owning
-        # a SnapshotEvent. Its output belongs only to its process completion.
-        if process_event.event_parent_id is None:
+        started_process, process_event, snapshot_event = self._process_context(event)
+        assert started_process is not None
+        if snapshot_event is None:
             return
-        snapshot_event = await self.bus.find(
-            SnapshotEvent,
-            past=True,
-            future=False,
-            where=lambda candidate: self.bus.event_is_child_of(process_event, candidate),
-        )
-        assert isinstance(snapshot_event, SnapshotEvent)
 
         output_dir = Path(event.output_dir)
         # Keep even individual path validation off the event loop. A remote
@@ -200,33 +204,10 @@ class ArchiveResultService(BaseService):
         if not event.hook_name.startswith("on_Snapshot"):
             return
 
-        process_event = await self.bus.find(
-            ProcessEvent,
-            past=True,
-            future=False,
-            where=lambda candidate: self.bus.event_is_parent_of(candidate, event),
-        )
-        assert isinstance(process_event, ProcessEvent)
-        # Standalone execute_hook() can share the capture bus without owning
-        # a SnapshotEvent. Its output belongs only to its process completion.
-        if process_event.event_parent_id is None:
+        started_process, process_event, snapshot_event = self._process_context(event)
+        if snapshot_event is None:
             return
-        started_process = await self.bus.find(
-            ProcessStartedEvent,
-            child_of=process_event,
-            past=True,
-            future=False,
-        )
-        # Directory/file preparation can fail before an OS process exists.
-        # Successful completion still requires a real process-start event.
-        assert isinstance(started_process, ProcessStartedEvent) or event.exit_code != 0
-        snapshot_event = await self.bus.find(
-            SnapshotEvent,
-            past=True,
-            future=False,
-            where=lambda candidate: self.bus.event_is_child_of(process_event, candidate),
-        )
-        assert isinstance(snapshot_event, SnapshotEvent)
+        assert started_process is not None or event.exit_code != 0
         existing = (
             await self.bus.find(
                 ArchiveResultEvent,
