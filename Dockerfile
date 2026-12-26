@@ -414,6 +414,12 @@ RUN --network=none export ABX_DOCKER_PLUGINS="$(/venv/bin/python3 -c 'from abx_d
         && echo -e "BUILD_END_TIME=$(date +"%Y-%m-%d %H:%M:%S %s")\n\n" \
         )' | tee -a /VERSION.txt
 
+# yt-dlp can report a healthy version even when its optional curl_cffi
+# handler failed to load. Require a usable Chrome target after stripping.
+RUN --network=none setpriv --reuid="$ARCHIVEBOX_USER" --regid="$ARCHIVEBOX_USER" --init-groups \
+    abxpkg run --binproviders=env,uv yt-dlp --ignore-config --list-impersonate-targets \
+    | grep -E '^Chrome[^ ]* +[^ ]+ +curl_cffi$'
+
 # Plugin constraints must reuse the supplied runtime. A second executable means
 # a provider installed another Node version instead of projecting /opt/node.
 RUN --network=none node_files="$(find /opt /usr /venv /home /root -type f -name node -executable -print)" \
