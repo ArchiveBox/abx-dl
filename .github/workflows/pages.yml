@@ -24,7 +24,7 @@ jobs:
           version: "0.13.5"
       - name: Build website from README
         run: uv run bin/build_site.py
-      - uses: actions/upload-pages-artifact@v3
+      - uses: ArchiveBox/monorepo/.github/actions/upload-pages-artifact@7d61512e2c36462c6d9b504acd006abda8934dd7
         with:
           path: dist/site
 
