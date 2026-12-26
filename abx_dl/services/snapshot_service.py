@@ -581,6 +581,11 @@ class SnapshotService(BaseService):
             # replacing it here silently drops the selected authentication state.
             timeout_key = f"{plugin.name.upper()}_TIMEOUT"
             timeout = plugin_config[timeout_key] if timeout_key in plugin.config.properties else plugin_config.TIMEOUT
+            # The subprocess watchdog starts before Chrome can observe a solve.
+            # Keep CHROME_TIMEOUT unchanged inside the hook: only a live solver
+            # can spend this reserve, and only on snapshots with its observer.
+            if hook.name == "on_Snapshot__30_chrome_navigate" and any(name == "twocaptcha" for name, _ in self._hook_timeouts):
+                timeout += 90
             self._hook_timeouts[(plugin.name, hook.name)] = timeout
             # Snapshot background hooks own resources that are explicitly
             # shut down by SnapshotCleanupEvent. Do not give abxbus a
