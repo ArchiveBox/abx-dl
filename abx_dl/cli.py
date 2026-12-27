@@ -1571,7 +1571,7 @@ def dl(
 
     disabled = [plugin.strip() for plugin in disable_list.split(",") if plugin.strip()] if disable_list else []
     selected_catalog = catalog.select(selected, disabled_names=disabled)
-    user_config = {**get_explicit_user_env(), **config_overrides, "ABX_RUNTIME": "abx-dl"}
+    user_config = {**get_explicit_user_env(catalog), **config_overrides, "ABX_RUNTIME": "abx-dl"}
     for plugin in catalog.values():
         if plugin.name not in selected_catalog and plugin.enabled_key in plugin.config.properties:
             user_config[plugin.enabled_key] = False
@@ -1831,7 +1831,7 @@ def _run_plugin_install(
     selected_plugin_config = {plugin.enabled_key: True for plugin in selected.values() if plugin.enabled_key in plugin.config.properties}
     if dry_run:
         selected_plugin_config["DRY_RUN"] = True
-    user_config = {**get_explicit_user_env(), **selected_plugin_config, "ABX_RUNTIME": os.environ.get("ABX_RUNTIME", "abx-dl")}
+    user_config = {**get_explicit_user_env(selected), **selected_plugin_config, "ABX_RUNTIME": os.environ.get("ABX_RUNTIME", "abx-dl")}
     install_timeout = compute_install_phase_timeout(get_install_plugins(selected), user_config)
     bus = create_bus(total_timeout=install_timeout)
     live = None

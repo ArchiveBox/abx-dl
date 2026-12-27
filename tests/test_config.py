@@ -9,12 +9,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from abxpkg.binary_service import BinaryEvent
+from abxpkg.binary_service import BinaryEvent, BinaryRequestEvent
 from abx_dl.config import GlobalConfig, RuntimeConfig, get_config, get_explicit_user_env, get_initial_env, get_plugin_env
 from abx_dl.events import MachineEvent
 from abx_dl.catalog import PluginCatalog
 from abx_dl.models import PluginEnv
-from abx_dl.orchestrator import create_bus, install_plugins
+from abx_dl.orchestrator import create_bus, get_plugin_timeout, install_plugins
 from abx_dl.services.binary_service import build_plugin_process_env
 from platformdirs import user_config_path
 
@@ -26,6 +26,82 @@ _RUNNER_LIB = Path.home() / ".cache" / "abxpkg"
 def assemble_env(*, overrides: dict[str, Any] | None = None, run_output_dir: Path) -> dict[str, str]:
     config = GlobalConfig(**(overrides or {})).model_dump(mode="json")
     return PluginEnv.from_config(config, run_output_dir=run_output_dir).to_env()
+
+
+def test_environment_wins_over_saved_config_and_aliases() -> None:
+    # CLI bootstrap and installation read the file before creating a bus.
+    # Replaying it as explicit kwargs must not reverse settings precedence.
+    path = Path(os.environ["CONFIG_DIR"]) / "config.env"
+    saved = """TIMEOUT=64
+CHROME_SANDBOX=true
+WGET_TIMEOUT=65
+WGET_WARC_ENABLED=true
+WGET_EXTRA_ARGS='["--quiet"]'
+"""
+    path.write_text(saved)
+    os.environ.update(TIMEOUT="77", CHROME_SANDBOX="false", WGET_TIMEOUT="88", SAVE_WARC="false", WGET_ARGS_EXTRA='["--verbose"]')
+    for config in (get_explicit_user_env(), get_initial_env()):
+        assert config["CHROME_SANDBOX"] is False
+        assert config["TIMEOUT"] == 77
+        assert config["WGET_TIMEOUT"] == 88
+        assert config["WGET_WARC_ENABLED"] is False
+        assert config["WGET_ARGS_EXTRA"] == ["--verbose"]
+        assert "WGET_EXTRA_ARGS" not in config
+    assert path.read_text() == saved
+
+
+def test_hook_environment_wins_over_saved_snapshot_settings(tmp_path: Path) -> None:
+    # ArchiveBox hands the runner a snapshot's saved config. Its concrete
+    # output paths and plugin exclusions still belong to this specific run.
+    os.environ.update(TIMEOUT="77", CHROME_SANDBOX="false", WGET_TIMEOUT="88", SAVE_WARC="false", UBLOCK_ENABLED="true")
+    os.environ.update(
+        SNAP_DIR=str(tmp_path / "stale"),
+        COOKIES_FILE=str(tmp_path / "cookies.txt"),
+        AUTH_STORAGE_FILE=str(tmp_path / "auth.json"),
+    )
+    saved = {
+        "ABX_RUNTIME": "archivebox",
+        "TIMEOUT": 64,
+        "CHROME_SANDBOX": True,
+        "WGET_TIMEOUT": 65,
+        "WGET_WARC_ENABLED": True,
+        "UBLOCK_ENABLED": False,
+        "SNAP_DIR": tmp_path,
+        "COOKIES_FILE": "",
+        "AUTH_STORAGE_FILE": "",
+    }
+    config = RuntimeConfig(user=GlobalConfig(**saved), derived={})
+    catalog = PluginCatalog.discover()
+    for name in ("chrome", "wget"):
+        plugin = catalog[name]
+        runtime = asyncio.run(get_plugin_env(None, plugin=plugin, run_output_dir=tmp_path, config=config))
+        env = runtime.to_env()
+        assert env["TIMEOUT"] == "77"
+        assert env["CHROME_SANDBOX"] == "false"
+        assert env["SNAP_DIR"] == str(tmp_path)
+        assert env["UBLOCK_ENABLED"] == "False"
+        assert not env.get("COOKIES_FILE")
+        assert not env.get("AUTH_STORAGE_FILE")
+        if name == "wget":
+            assert env["WGET_TIMEOUT"] == "88"
+            assert env["WGET_WARC_ENABLED"] == "False"
+    assert get_plugin_timeout(catalog["wget"], saved) == 88
+    assert get_plugin_timeout(catalog["chrome"], saved) == 77
+
+
+def test_install_respects_environment_alias_for_disabled_plugin(tmp_path: Path) -> None:
+    # A disabled capture must not install its binary just because the saved
+    # configuration used the canonical spelling and the shell used an alias.
+    os.environ["SAVE_WGET"] = "false"
+    selected = PluginCatalog.discover().select(["wget"])
+    bus = create_bus(total_timeout=60.0, name=f"test_config_disabled_install_{tmp_path.name}")
+
+    async def run() -> None:
+        await install_plugins(selected, config={"WGET_ENABLED": True}, output_dir=tmp_path, bus=bus)
+        requests = await bus.filter(BinaryRequestEvent, past=True, future=False)
+        assert not [event for event in requests if event.extra_context.get("plugin_name") == "wget"]
+
+    asyncio.run(run())
 
 
 def test_user_agent_defaults_to_runtime_browser_identity(tmp_path: Path) -> None:

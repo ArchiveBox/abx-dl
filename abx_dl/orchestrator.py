@@ -149,8 +149,7 @@ def get_binary_request_install_timeout(record: RequiredBinary | dict[str, Any], 
     candidates = [
         record_data.get("event_timeout"),
         record_data.get("install_timeout"),
-        cfg.get("ABXPKG_INSTALL_TIMEOUT"),
-        os.environ.get("ABXPKG_INSTALL_TIMEOUT"),
+        os.environ.get("ABXPKG_INSTALL_TIMEOUT", cfg.get("ABXPKG_INSTALL_TIMEOUT")),
         default_event_timeout,
     ]
     return max(_positive_int(candidate) or 0 for candidate in candidates)
@@ -352,27 +351,17 @@ async def parse_input(
 def get_plugin_timeout(plugin: Plugin, config: dict[str, Any] | None = None) -> int:
     """Resolve a plugin's timeout from runtime config and schema defaults.
 
-    Checks (in priority order):
-    1. ``{PLUGIN_NAME}_TIMEOUT`` in *config*
-    2. ``{PLUGIN_NAME}_TIMEOUT`` in the process environment
-    3. ``TIMEOUT`` in *config*
-    4. ``TIMEOUT`` in the process environment
-    5. ``{PLUGIN_NAME}_TIMEOUT`` default from the plugin's config properties
-    6. Global default (60s)
+    A plugin's specific timeout takes priority over the global fallback.
+    The scheduler and the hook must agree when the environment overrides
+    either setting, or the scheduler can kill a hook before its deadline.
     """
-    name_upper = plugin.name.upper()
+    schema_key = f"{plugin.name.upper()}_TIMEOUT"
     cfg = config or {}
-    # Check config overrides first
-    if f"{name_upper}_TIMEOUT" in cfg:
-        return int(cfg[f"{name_upper}_TIMEOUT"])
-    if f"{name_upper}_TIMEOUT" in os.environ:
-        return int(os.environ[f"{name_upper}_TIMEOUT"])
-    if "TIMEOUT" in cfg:
-        return int(cfg["TIMEOUT"])
-    if "TIMEOUT" in os.environ:
-        return int(os.environ["TIMEOUT"])
-    # Check plugin schema defaults
-    schema_key = f"{name_upper}_TIMEOUT"
+    for key in (schema_key, "TIMEOUT"):
+        if key in os.environ:
+            return int(os.environ[key])
+        if key in cfg:
+            return int(cfg[key])
     schema_def = plugin.config.properties.get(schema_key, {})
     if isinstance(schema_def, dict) and "default" in schema_def:
         return int(schema_def["default"])

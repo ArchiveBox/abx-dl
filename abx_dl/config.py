@@ -20,7 +20,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from platformdirs import user_config_path
 
-from .catalog import PluginConfigResolver
+from .catalog import PluginCatalog, PluginConfigResolver
 from .models import Plugin, PluginConfig, PluginEnv, RequiredBinary
 from abx_plugins.plugins.base import utils as plugin_utils
 
@@ -254,29 +254,66 @@ def _load_plugin_config_model(
     explicit_user_config = {
         key: dump_to_dotenv_format(value) for key, value in global_config.items() if key in explicit_config_keys and value is not None
     }
-    user_config = {**os.environ, **explicit_user_config}
+    # Keep the two sources separate so an environment alias can also beat a
+    # canonical saved key. Run-local paths, persona access and explicit plugin
+    # exclusions are execution decisions, not settings to restore from the host.
+    environ = dict(os.environ)
+    runtime_keys = {
+        "ABX_RUNTIME",
+        "ABXPKG_LIB_DIR",
+        "CRAWL_DIR",
+        "SNAP_DIR",
+        "DATA_DIR",
+        "TMP_DIR",
+        "PERSONAS_DIR",
+        "ACTIVE_PERSONA",
+        "EXTRA_CONTEXT",
+        "CACHE_CANDIDATES",
+    }
+    for key, value in explicit_user_config.items():
+        if (
+            key in runtime_keys
+            or (key.endswith("_ENABLED") and global_config[key] is False)
+            or (
+                global_config.get("ABX_RUNTIME") == "archivebox"
+                and (key in {"COOKIES_FILE", "AUTH_STORAGE_FILE"} or key.endswith("_COOKIES_FILE"))
+            )
+        ):
+            environ[key] = value
     config_path = plugin.path / "config.json"
     if not config_path.exists():
         return PluginEnv()
     resolved_config = plugin_utils.load_config(
         config_path,
         global_config=global_config,
-        user_config=user_config,
-        environ={},
+        user_config=explicit_user_config,
+        environ=environ,
         hydrate_binaries=False,
     )
     return resolved_config
 
 
-def get_explicit_user_env() -> dict[str, Any]:
+def get_explicit_user_env(catalog: PluginCatalog | None = None) -> dict[str, Any]:
     """Load only user-owned values from config.env.
 
     Runtime defaults remain available through ``GlobalConfig`` but must not be
     replayed as explicit inputs, because explicit inputs propagate through
     plugin ``x-fallback`` chains.
     """
-    settings = _global_config()
-    return {key: plugin_utils._parse_config_value(value) for key, value in _load_env_file(_config_file(settings)).items()}
+    saved = _load_env_file(_config_file())
+    if not saved:
+        return {}
+    # The CLI replays these values as explicit settings, which would otherwise
+    # outrank the environment. Limit the result to file keys so unrelated
+    # environment variables never enter MachineEvent history.
+    for key, prop in (catalog or PluginCatalog.discover()).properties.items():
+        aliases = prop.get("x-aliases", ())
+        if not aliases or (key not in saved and not any(alias in saved for alias in aliases)):
+            continue
+        saved[key], _, _ = plugin_utils._lookup_raw_value([key, *aliases], environ=os.environ, user_config=saved)
+        for alias in aliases:
+            saved.pop(alias, None)
+    return {key: plugin_utils._parse_config_value(os.environ.get(key, value)) for key, value in saved.items()}
 
 
 async def get_config(bus: "EventBus | None" = None, *, include_derived: bool = True) -> RuntimeConfig:
@@ -350,6 +387,8 @@ async def get_plugin_env(
     existing_keys = set(runtime.model_dump())
     for key, value in runtime_config.user.model_dump(mode="json").items():
         if key.endswith("_ENABLED") and key not in existing_keys:
+            if value is not False and key in os.environ:
+                continue
             setattr(runtime, key, value)
     return runtime
 
@@ -362,12 +401,8 @@ def get_initial_env(*keys: str, resolver: PluginConfigResolver | None = None) ->
     settings = _global_config()
     all_config = dict(settings.model_dump(mode="json"))
     global_config = {key: all_config[key] for key in GLOBAL_DEFAULT_KEYS if key in all_config}
-    raw_user_config = _load_env_file(_config_file(settings))
-    user_config = {key: plugin_utils._parse_config_value(value) for key, value in raw_user_config.items()}
-    flat_config = dict(global_config)
-    flat_config.update(user_config)
-
     if resolver is None:
+        flat_config = {**global_config, **get_explicit_user_env()}
         if keys:
             return {k: flat_config.get(k) for k in keys}
         return dict(sorted(flat_config.items()))
@@ -375,7 +410,7 @@ def get_initial_env(*keys: str, resolver: PluginConfigResolver | None = None) ->
     result: dict[str, dict[str, Any]] = {"GLOBAL": dict(sorted(global_config.items()))}
     resolved_plugins = resolver.resolve(
         global_config=global_config,
-        user_config=raw_user_config,
+        user_config=_load_env_file(_config_file(settings)),
         environ=os.environ,
     )
     for plugin_name in sorted(resolver.catalog):

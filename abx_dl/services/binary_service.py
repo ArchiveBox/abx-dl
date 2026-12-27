@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from inspect import isawaitable
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from abxbus import BaseEvent, EventBus
 from abxpkg import BinProvider
@@ -84,25 +84,6 @@ async def build_plugin_process_env(
     return env
 
 
-def _config_bool(value: Any) -> bool:
-    if isinstance(value, str):
-        return value.strip().lower() not in {"", "0", "false", "no", "off", "none", "null"}
-    return bool(value)
-
-
-def _plugin_enabled_from_user_config(plugin: Plugin, user_config: RuntimeConfig) -> bool:
-    enabled_key = plugin.enabled_key
-    if enabled_key not in plugin.config.properties:
-        return True
-    user_payload = user_config.user.model_dump(mode="json")
-    if enabled_key in user_payload:
-        return _config_bool(user_payload[enabled_key])
-    prop = plugin.config.properties.get(enabled_key) or {}
-    if isinstance(prop, Mapping) and "default" in prop:
-        return _config_bool(prop["default"])
-    return True
-
-
 class PluginBinariesService(BaseService):
     """Emit abxpkg BinaryRequestEvents for enabled plugins' required binaries."""
 
@@ -165,20 +146,21 @@ class PluginBinariesService(BaseService):
         for plugin in self.install_plugins:
             if await self.should_abort():
                 break
-            if not _plugin_enabled_from_user_config(plugin, current_config):
-                continue
             # Resolved *_BINARY paths are outputs of this phase, not inputs to
             # it. Feeding process-local derived values back into base_env makes
             # identical invocations alternate between two cache projections.
-            plugin_base_env = (
-                await get_plugin_env(
-                    self.bus,
-                    plugin=plugin,
-                    run_output_dir=self.output_dir,
-                    include_derived=False,
-                    config=current_config,
-                )
-            ).to_env()
+            runtime = await get_plugin_env(
+                self.bus,
+                plugin=plugin,
+                run_output_dir=self.output_dir,
+                include_derived=False,
+                config=current_config,
+            )
+            # Use the same resolved switch as the hook. The raw user record
+            # omits environment settings and may use an older key spelling.
+            if plugin.enabled_key in plugin.config.properties and not runtime[plugin.enabled_key]:
+                continue
+            plugin_base_env = runtime.to_env()
             plugin_output_dir = self.output_dir / plugin.name
             for record in get_required_binary_requests(
                 plugin,

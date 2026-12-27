@@ -247,6 +247,14 @@ class PluginEnv(BaseModel):
         from .config import GlobalConfig
 
         config_payload = config.model_dump(mode="json") if isinstance(config, BaseModel) else dict(config)
+        # A plugin may omit a global field such as CHROME_SANDBOX. Do not let
+        # validation materialize a default over the inherited process setting.
+        for key in GlobalConfig.model_fields:
+            if key == "COOKIES_FILE" and config_payload.get("ABX_RUNTIME") == "archivebox":
+                # Only pass a persona's cookie jar to hooks which requested it.
+                continue
+            if key not in config_payload and key in os.environ:
+                config_payload[key] = os.environ[key]
         # Run GlobalConfig validators/derivation without re-reading BaseSettings
         # sources; the plugin config payload has already been resolved upstream.
         global_config = GlobalConfig.__pydantic_validator__.validate_python(
@@ -307,6 +315,12 @@ class PluginEnv(BaseModel):
                 env[key] = ",".join(part.strip() for part in env[key].split(",") if part.strip() not in no_proxy_strip)
 
         payload = self.model_dump(mode="json")
+        if payload.get("ABX_RUNTIME") == "archivebox":
+            # A process may serve several personas. Hooks must only inherit
+            # the credentials selected for this snapshot by ArchiveBox.
+            for key in tuple(env):
+                if key in {"COOKIES_FILE", "AUTH_STORAGE_FILE"} or key.endswith("_COOKIES_FILE"):
+                    env.pop(key)
         for key, value in payload.items():
             if value is not None:
                 env[key] = dump_to_dotenv_format(value)
