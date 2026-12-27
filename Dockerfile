@@ -44,9 +44,12 @@ ARG UV_VERSION=0.14.0
 FROM --platform=$TARGETPLATFORM node:${NODE_VERSION}-trixie-slim AS node-runtime
 # Drop non-runtime ELF symbols before copying Node into the runtime base.
 # Dynamic symbols required by native addons remain; binutils stays in this stage.
+# OCI export can drop fractional seconds. Set the precision in the layer
+# that writes each interpreter, before abxpkg records its exact fingerprint.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends binutils \
-    && strip --strip-unneeded /usr/local/bin/node
+    && strip --strip-unneeded /usr/local/bin/node \
+    && touch -m -d "@$(stat -c %Y /usr/local/bin/node)" /usr/local/bin/node
 
 FROM --platform=$TARGETPLATFORM debian:trixie-slim AS abx-dl-runtime-base
 
@@ -148,6 +151,9 @@ RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_INSTALL_
 RUN --mount=type=cache,target=/opt/archivebox/lib/cache/uv,sharing=locked,id=uv-$TARGETARCH$TARGETVARIANT \
     echo "[+] UV Creating /venv using python ${PYTHON_VERSION} for ${TARGETPLATFORM}..." \
     && uv venv /venv --python "${PYTHON_VERSION}" \
+    # Follow the venv link to the managed executable. Touching it in a
+    # later layer would duplicate the interpreter in the exported image.
+    && touch -m -d "@$(stat -Lc %Y /venv/bin/python)" /venv/bin/python \
     # Keep the interpreter and its bytecode in the same OCI layer. Bundled pip
     # and desktop GUI tooling do not need precompiled caches in this image.
     && STDLIB_DIR="$(/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
@@ -257,8 +263,6 @@ RUN echo "[*] Setting up $ARCHIVEBOX_USER user uid=${DEFAULT_ARCHIVEBOX_UID}..."
     && install -d -o "$DEFAULT_ARCHIVEBOX_UID" -g "$DEFAULT_ARCHIVEBOX_GID" "$DATA_DIR" "$CONFIG_DIR" "$ABXPKG_LIB_DIR" \
     && echo "ARCHIVEBOX_USER=$ARCHIVEBOX_USER ARCHIVEBOX_UID=$(id -u "$ARCHIVEBOX_USER") ARCHIVEBOX_GID=$(id -g "$ARCHIVEBOX_USER")" | tee -a /VERSION.txt
 
-# abxpkg fingerprints use the timestamp precision preserved by OCI exports;
-# leave installed file timestamps intact to avoid unnecessary layer copy-up.
 # This one scratch mount intentionally backs HOME,
 # XDG_CACHE_HOME, and ABXPKG_TMP_CACHE_DIR: package managers disagree about
 # cache locations, and leaving XDG pointed at /opt would silently bake their
