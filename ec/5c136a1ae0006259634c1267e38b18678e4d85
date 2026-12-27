@@ -1,0 +1,22 @@
+.github/compress_docker_cache.py
+  s_5322c8a721b9a7::t_763fcd7353dd21 1-85
+  s_5322c8a721b9a7::t_fab393bed5d7d7 86-91
+.github/workflows/docker.yml
+  s_5322c8a721b9a7::t_88a6fdd50f4870 158,240-242,251,257,262,266-294
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ec5c136a1ae0006259634c1267e38b18678e4d85",
+  "prompts": {},
+  "sessions": {
+    "s_5322c8a721b9a7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b4b2-f7a1-7e02-b74c-0356f28aa81f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
