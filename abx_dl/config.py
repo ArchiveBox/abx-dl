@@ -255,8 +255,8 @@ def _load_plugin_config_model(
         key: dump_to_dotenv_format(value) for key, value in global_config.items() if key in explicit_config_keys and value is not None
     }
     # Keep the two sources separate so an environment alias can also beat a
-    # canonical saved key. Run-local paths, persona access and explicit plugin
-    # exclusions are execution decisions, not settings to restore from the host.
+    # canonical saved key. The runner has already selected its concrete paths
+    # for this process, including the installation root for projected binaries.
     environ = dict(os.environ)
     runtime_keys = {
         "ABX_RUNTIME",
@@ -271,15 +271,14 @@ def _load_plugin_config_model(
         "CACHE_CANDIDATES",
     }
     for key, value in explicit_user_config.items():
-        if (
-            key in runtime_keys
-            or (key.endswith("_ENABLED") and global_config[key] is False)
-            or (
-                global_config.get("ABX_RUNTIME") == "archivebox"
-                and (key in {"COOKIES_FILE", "AUTH_STORAGE_FILE"} or key.endswith("_COOKIES_FILE"))
-            )
-        ):
+        if key in runtime_keys:
             environ[key] = value
+        elif global_config.get("ABX_RUNTIME") == "archivebox":
+            # ArchiveBox resolves settings before applying snapshot permissions
+            # and staging the persona. A standalone saved False carries no such
+            # access decision and must still yield to an environment override.
+            if key in {plugin.enabled_key, "COOKIES_FILE", "AUTH_STORAGE_FILE"} or key.endswith("_COOKIES_FILE"):
+                environ[key] = value
     config_path = plugin.path / "config.json"
     if not config_path.exists():
         return PluginEnv()
@@ -387,7 +386,7 @@ async def get_plugin_env(
     existing_keys = set(runtime.model_dump())
     for key, value in runtime_config.user.model_dump(mode="json").items():
         if key.endswith("_ENABLED") and key not in existing_keys:
-            if value is not False and key in os.environ:
+            if runtime_config.user.ABX_RUNTIME != "archivebox" and key in os.environ:
                 continue
             setattr(runtime, key, value)
     return runtime

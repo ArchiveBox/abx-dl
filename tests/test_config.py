@@ -89,6 +89,33 @@ def test_hook_environment_wins_over_saved_snapshot_settings(tmp_path: Path) -> N
     assert get_plugin_timeout(catalog["chrome"], saved) == 77
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_standalone_plugin_switch_respects_environment_in_both_directions(tmp_path: Path, enabled: bool) -> None:
+    # A saved False is a preference just like a saved True. It must not be
+    # mistaken for an access restriction imposed on an ArchiveBox snapshot.
+    saved = {"WGET_ENABLED": not enabled}
+    (Path(os.environ["CONFIG_DIR"]) / "config.env").write_text(f"WGET_ENABLED={not enabled}\n")
+    os.environ["SAVE_WGET"] = str(enabled).lower()
+    assert get_explicit_user_env()["WGET_ENABLED"] is enabled
+    plugin = PluginCatalog.discover()["wget"]
+    config = RuntimeConfig(user=GlobalConfig(**saved), derived={})
+    runtime = asyncio.run(get_plugin_env(None, plugin=plugin, run_output_dir=tmp_path, config=config))
+    assert runtime["WGET_ENABLED"] is enabled
+    assert runtime.to_env()["WGET_ENABLED"] == str(enabled)
+
+
+def test_archivebox_exclusion_survives_an_environment_alias(tmp_path: Path) -> None:
+    # The host resolves the settings and then disables public submission for
+    # a private snapshot. Reapplying the default would bypass that decision.
+    os.environ.update(SAVE_ARCHIVEDOTORG="true", PERMISSIONS="public")
+    plugin = PluginCatalog.discover(runtime="archivebox")["archivedotorg"]
+    user = GlobalConfig(ABX_RUNTIME="archivebox", PERMISSIONS="private", ARCHIVEDOTORG_ENABLED=False)
+    config = RuntimeConfig(user=user, derived={})
+    runtime = asyncio.run(get_plugin_env(None, plugin=plugin, run_output_dir=tmp_path, config=config))
+    assert runtime["ARCHIVEDOTORG_ENABLED"] is False
+    assert runtime.to_env()["ARCHIVEDOTORG_ENABLED"] == "False"
+
+
 def test_install_respects_environment_alias_for_disabled_plugin(tmp_path: Path) -> None:
     # A disabled capture must not install its binary just because the saved
     # configuration used the canonical spelling and the shell used an alias.
