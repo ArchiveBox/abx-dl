@@ -1,0 +1,37 @@
+.github/workflows/ci.yml
+  s_557010352b5004::t_c7ea7edc8b659b 101
+.github/workflows/docker.yml
+  s_557010352b5004::t_48fc626935456e 90
+.github/workflows/docs.yml
+  s_557010352b5004::t_734fac12f68039 67
+.github/workflows/pages.yml
+  s_557010352b5004::t_c7de8d6c61b404 24
+.github/workflows/release.yml
+  s_557010352b5004::t_1e12b199ec4b0b 100,174
+.github/workflows/test.yml
+  s_557010352b5004::t_63112d270e538f 56,116,307,487,559
+Dockerfile
+  s_557010352b5004::t_c2229957bbee3b 42
+abx_dl/package.json
+  s_557010352b5004::t_449e8716c391e8 3-6
+pyproject.toml
+  s_557010352b5004::t_55ec89b59bc2ad 125
+uv.lock
+  s_557010352b5004::t_e89417c037267f 219,221,223,228,230,232-322,327,329,331,354,361,363,385,387,389,433,435-438,440-501,506,508,510,515,520,522,623,632,634-659,664,666,668,673,675,677,682,684,686,709,711,713,727,729,731-740,782,790,792,797,802,804-871,876,884,886,891,893,895,900,902,904,949,954,956,961,966,968,998,1002,1005,1007,1063,1065,1067-1083,1097,1099,1101,1106,1108,1110-1126,1140,1145,1147,1152,1154,1156,1170,1172,1174-1191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "99271242a2df8a39423af318ba7872b930390817",
+  "prompts": {},
+  "sessions": {
+    "s_557010352b5004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a272de-befb-7641-b94a-9064172da766",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
