@@ -50,11 +50,11 @@ for model, valid, invalid in (
 
 
 def test_runtime_catalogs_include_disabled_plugins_and_separate_server_tools() -> None:
-    downloader = PluginCatalog.discover(runtime="abx-dl")
+    abx_dl = PluginCatalog.discover(runtime="abx-dl")
     archivebox = PluginCatalog.discover(runtime="archivebox")
-    assert {"opendataloader", "opentimestamps", "tlsnotary", "claudechrome", "claudecode", "opencode"} <= set(downloader)
-    assert "search_backend_sonic" not in downloader
-    assert set(downloader) | {"search_backend_sonic"} <= set(archivebox)
+    assert {"opendataloader", "opentimestamps", "tlsnotary", "claudechrome", "claudecode", "opencode"} <= set(abx_dl)
+    assert "search_backend_sonic" not in abx_dl
+    assert set(abx_dl) | {"search_backend_sonic"} <= set(archivebox)
 
 
 def test_parse_hook_filename_marks_bg_hooks() -> None:

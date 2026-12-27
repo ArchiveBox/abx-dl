@@ -132,7 +132,7 @@ def test_hook_memory_limit_preserves_parent_and_next_capture(tmp_path: Path) -> 
     assert [json.loads(row)["url"] for row in rows] == ["https://example.com/preserved"]
 
 
-def test_background_hook_memory_limit_kills_real_downloader_child(tmp_path: Path, httpserver: HTTPServer) -> None:
+def test_background_hook_memory_limit_kills_real_wget_child(tmp_path: Path, httpserver: HTTPServer) -> None:
     wget = shutil.which("wget")
     assert wget, "Real wget must be installed for native subprocess coverage"
     httpserver.expect_request("/large.txt").respond_with_data("saved content\n" * 10_000)

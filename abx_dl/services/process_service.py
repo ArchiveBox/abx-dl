@@ -364,7 +364,7 @@ def _enforce_memory_limits(checks: list[_HookMemoryCheck]) -> list[str | Excepti
         except Exception as error:
             results.append(error)
     # Signal every over-limit tree before waiting once for the whole pass.
-    # Completion and output scanning must not race a dying downloader.
+    # Wait for hook subprocesses to exit before scanning their output.
     if killed:
         _wait_for_killed_descendants(killed)
     return results
@@ -1732,7 +1732,7 @@ class ProcessService(BaseService):
             lines.append(state.pending_line)
             state.pending_line = ""
 
-        # Diagnostics are not JSONL protocol records. A buffered downloader can
+        # Diagnostics are not JSONL protocol records. A hook can
         # flush thousands of progress lines after it exits; dispatching each one
         # serially delays completion and unrelated hooks. Preserve every byte in
         # one diagnostic chunk per read, while stdout keeps its record boundary.

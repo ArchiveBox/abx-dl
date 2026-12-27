@@ -62,7 +62,7 @@ def test_real_wget_batches_diagnostics_without_losing_output(tmp_path, httpserve
     assert len(saved) == 1
     assert hashlib.sha256(saved[0].read_bytes()).digest() == hashlib.sha256(payload).digest()
     assert len(completed.stderr.splitlines()) > 100, "Exercise a real verbose download, not a tiny empty response"
-    # A buffered native downloader writes many completed progress lines at once.
+    # wget can write many completed progress lines at once.
     # Deliver that burst as diagnostics, not hundreds of serial event dispatches.
     assert len(diagnostics) < len(completed.stderr.splitlines()) // 8
     assert "".join(diagnostics) == completed.stderr

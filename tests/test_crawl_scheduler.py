@@ -1,4 +1,4 @@
-"""Embedding supplies work; the downloader owns the same crawl lifecycle."""
+"""The caller supplies work and abx-dl handles the crawl lifecycle."""
 
 import asyncio
 import json
