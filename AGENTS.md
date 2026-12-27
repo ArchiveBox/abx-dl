@@ -5,7 +5,7 @@
 ## Shared Standards
 
 - Use `uv` and `uv run` for Python commands. Do not use system `python`, direct `.venv/bin/python`, or `pip` commands.
-- Prefer existing repo patterns, helper APIs, fixtures, scripts, and command surfaces.
+- Prefer existing repo patterns, helper APIs, fixtures, scripts, and CLI commands.
 - Keep edits focused and minimal. Do not add wrappers, shims, aliases, or extra abstraction layers unless the current code path requires them.
 - Do not weaken assertions, skip tests, xfail tests, or accept flaky behavior.
 - No mocks, monkeypatches, fakes, simulated handlers, fake binaries, fake hooks, fake buses, or direct shortcuts around user-facing flows.
@@ -13,7 +13,7 @@
 - Assertions must verify real correctness: exit codes, returned values, event records, filesystem contents, field values, output files, and side effects.
 - Start behavior fixes with a red failing test when a test is requested or practical.
 - Trace root causes from observed behavior. Do not paper over failures with retries, wider timeouts, broad fallbacks, or looser assertions.
-- Read `README.md` for the full CLI, config, plugin, and release surface.
+- Read `README.md` for CLI commands, configuration, plugin hooks, and release instructions.
 
 ## Development Setup
 
@@ -63,8 +63,8 @@ uv run --project "$project_dir" abx-dl dl --plugins=chrome,consolelog,headers,wg
 test -s index.jsonl
 ```
 
-The main CI workflow runs the exhaustive repository suite and the separate Prek
-job runs every hook.
+CI runs the repository tests. The `All plugins` job checks `ArchiveResult` records
+for enabled Snapshot hooks. The `Prek` job runs `prek run --all-files`.
 Background hook scheduling is based only on `bg` vs `fg`; filename words like
 `daemon` and `finite` are human hints only. Background hooks advance the
 scheduler on their first stdout line or successful completion; that first stdout

@@ -1,6 +1,6 @@
 ---
 name: abx-dl
-description: Use this when working on the abx-dl CLI, extractor orchestration, plugin execution, config, and output verification.
+description: Use this when working on the abx-dl CLI, plugin hooks, configuration, and saved outputs.
 ---
 
 # abx-dl
@@ -17,7 +17,7 @@ description: Use this when working on the abx-dl CLI, extractor orchestration, p
 - Use real CLI commands, real hooks, real installs, real subprocesses, real files, and real URLs or `pytest-httpserver`.
 - Do not mock, monkeypatch, fake, simulate, skip, xfail, or weaken tests.
 - Verify `index.jsonl`, hook statuses, output files, config, and filesystem side effects.
-- Read `README.md` for the full CLI, config, plugin, and release surface.
+- Read `README.md` for CLI commands, configuration, plugin hooks, and release instructions.
 
 ## Development Setup
 
@@ -70,6 +70,5 @@ set -Eeuo pipefail
 uv run pytest tests/test_plugins.py::test_filter_plugins_does_not_add_binary_providers_for_wget -q
 ```
 
-The basic-usage check above performs the live extractor run and verifies its
-manifest and downloaded HTML. Read `README.md` for install and multi-extractor
-examples.
+The wget example checks `index.jsonl` and `wget/example.com/index.html`.
+See `README.md` for installation commands and examples that run several plugins.

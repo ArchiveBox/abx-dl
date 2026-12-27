@@ -15,7 +15,7 @@ help_output="$(uv run --no-sync --no-sources abx-dl --help)"
 grep -q 'Usage:' <<<"$help_output"
 ```
 
-## Inspect the installed plugin surface
+## Inspect the installed wget plugin
 
 ```bash
 set -Eeuo pipefail
@@ -43,8 +43,8 @@ uv run --no-sync --no-sources prek run --all-files
 
 ## Releases
 
-Releases are automatic from `main`. Bump the version and its lockfile, commit,
-and push. The release workflow waits for the exact commit's test workflow,
+Push source changes to `main`. CI prepares the version and lockfile.
+The release workflow waits for the exact commit's test workflow,
 creates the matching GitHub release and tag, waits for the exact Docker build,
 and publishes the package through PyPI trusted publishing. Do not create or
 push tags locally.
@@ -56,8 +56,9 @@ push tags locally.
 - Required binaries are emitted as `BinaryRequestEvent` records and resolved
   only by `abxpkg`; host binaries are considered before managed providers.
 - Resolved host and managed binaries are projected into
-  `ABXPKG_LIB_DIR/env/bin`. `ABXPKG_LIB_DIR/bin` is only a human convenience
-  surface and must never be used programmatically.
-- Crawl setup and snapshot hooks run through the unified event state machine.
-  Chrome readiness uses its plugin-owned file mechanism rather than a generic
-  bus-level readiness event.
+  `ABXPKG_LIB_DIR/env/bin`. Use `ABXPKG_LIB_DIR/bin` only for manual
+  inspection, never from code.
+- `CrawlService` handles `CrawlSetupEvent` and `SnapshotService` handles
+  `SnapshotEvent` on the same `abxbus.EventBus`. The Chrome plugin records
+  its endpoint in `cdp_url.txt`, the Snapshot tab in `target_id.txt`, and
+  navigation results in `navigation.json`.
