@@ -90,14 +90,13 @@ ENV ARCHIVEBOX_USER=archivebox \
     DEFAULT_ARCHIVEBOX_GID=911 \
     IN_DOCKER=True
 
-# Let IN_DOCKER supply the sandbox default. A fixed CHROME_SANDBOX here
-# takes precedence over saved settings in both abx-dl and ArchiveBox.
 ENV CODE_DIR=/app \
     DATA_DIR=/out \
     CONFIG_DIR=/opt/archivebox \
     ABXPKG_LIB_DIR=/opt/archivebox/lib \
     PERSONAS_DIR=/data/personas \
     CHROME_HEADLESS=true \
+    CHROME_SANDBOX=false \
     CHROME_ISOLATION=crawl
 
 ENV UV_COMPILE_BYTECODE=false \
@@ -385,8 +384,6 @@ RUN --network=none export ABX_DOCKER_PLUGINS="$(/venv/bin/python3 -c 'from abx_d
     && env -u ABXPKG_TMP_CACHE_DIR HOME=/home/archivebox \
     setpriv --reuid="$ARCHIVEBOX_USER" --regid="$ARCHIVEBOX_USER" --init-groups \
     bash -c '(echo -e "\n\n[+] abx-dl runtime versions" \
-        && test -z "${CHROME_SANDBOX+x}" \
-        && /usr/bin/uv run --no-project --active python -c "from abx_dl.config import GlobalConfig; assert GlobalConfig().CHROME_SANDBOX == \"false\"" \
         && abx-dl version \
         && test -f "$(/venv/bin/python -c "import json; print(json.__cached__)")" \
         && test -f "$(/venv/bin/python -c "import abxpkg.cli; print(abxpkg.cli.__cached__)")" \
