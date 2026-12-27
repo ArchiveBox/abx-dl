@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
-          version: "0.13.5"
+          version: "0.14.0"
       - name: Build website from README
         run: uv run bin/build_site.py
       - uses: ArchiveBox/monorepo/.github/actions/upload-pages-artifact@7d61512e2c36462c6d9b504acd006abda8934dd7

@@ -39,7 +39,7 @@
 #       -t archivebox/abx-dl:dev
 
 ARG NODE_VERSION=26
-ARG UV_VERSION=0.13.5
+ARG UV_VERSION=0.14.0
 
 FROM --platform=$TARGETPLATFORM node:${NODE_VERSION}-trixie-slim AS node-runtime
 # Drop non-runtime ELF symbols before copying Node into the runtime base.
