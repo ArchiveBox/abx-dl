@@ -387,7 +387,15 @@ def test_cli_abort_stops_long_running_background_hook(tmp_path: Path) -> None:
     output_dir = tmp_path / "capture"
     env = _cli_env(tmp_path)
     runtime_dir = Path(env["TMP_DIR"]) / "process"
-    env.update(INFINISCROLL_SCROLL_DELAY="10000", CHROME_HEADLESS="True", TERM="xterm-256color", COLUMNS="200")
+    # HN fits in the default 2000px viewport. A stationary scroll now exits
+    # before Ctrl+C and leaves only forumdl, so exercise a real scroll instead.
+    env.update(
+        INFINISCROLL_SCROLL_DELAY="10000",
+        CHROME_RESOLUTION="1440,600",
+        CHROME_HEADLESS="True",
+        TERM="xterm-256color",
+        COLUMNS="200",
+    )
     process = subprocess.Popen(
         [sys.executable, "-m", "abx_dl", "dl", "--plugins=forumdl,infiniscroll", "--dir", str(output_dir), "https://news.ycombinator.com"],
         cwd=tmp_path,
@@ -423,6 +431,10 @@ def test_cli_abort_stops_long_running_background_hook(tmp_path: Path) -> None:
         pid = active_hook()
         assert pid is not None
         read_until(lambda: "running pid=" in re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output.decode(errors="replace")))
+        # The abort must preserve real background stderr. A PID alone does
+        # not establish that forumdl has started its first request yet.
+        read_until(lambda: any("INFO:root:GET" in log.read_text() for log in runtime_dir.glob("on_Snapshot__33_forumdl.*.stderr.log")))
+        assert active_hook() == pid
         process.send_signal(signal.SIGINT)
         read_until(lambda: b"Choice [skip]:" in output)
         read_until(lambda: not termios.tcgetattr(slave)[3] & termios.ICANON)
@@ -462,7 +474,8 @@ def test_cli_third_interrupt_forces_aborted_crawl_to_exit(tmp_path: Path, choice
     output_dir = tmp_path / "capture"
     env = _cli_env(tmp_path)
     runtime_dir = Path(env["TMP_DIR"]) / "process"
-    env.update(INFINISCROLL_SCROLL_DELAY="10000", CHROME_HEADLESS="True", TERM="dumb")
+    # Keep the live page scrollable until the interrupt prompt takes over.
+    env.update(INFINISCROLL_SCROLL_DELAY="10000", CHROME_RESOLUTION="1440,600", CHROME_HEADLESS="True", TERM="dumb")
     process = subprocess.Popen(
         [sys.executable, "-m", "abx_dl", "dl", "--plugins=forumdl,infiniscroll", "--dir", str(output_dir), "https://news.ycombinator.com"],
         cwd=tmp_path,
