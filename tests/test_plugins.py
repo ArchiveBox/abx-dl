@@ -427,3 +427,22 @@ def test_catalog_discovers_plugin_commands_by_executable_name() -> None:
         assert os.access(command.path, os.X_OK)
         assert name not in catalog[provider].manifest.get("commands", {})
     assert catalog.find_command("deduplicate") == catalog.command("hashes", "deduplicate")
+
+
+def test_after_reorders_selected_hooks_and_rejects_cycles() -> None:
+    from graphlib import CycleError
+
+    import pytest
+
+    from abx_dl.models import HookConfig
+
+    catalog = PluginCatalog.discover()
+    names = ["parse_txt_urls", "parse_html_urls"]
+    first, second = catalog.hooks("Snapshot", names=names)
+    for (plugin, hook), (_, predecessor) in ((first, second), (second, first)):
+        plugin.config.hooks[hook.action] = HookConfig(after=[predecessor.id])
+        if plugin is first[0]:
+            assert catalog.hooks("Snapshot", names=names) == [second, first]
+            assert catalog.hooks("Snapshot", names=[plugin.name]) == [first]
+    with pytest.raises(CycleError):
+        catalog.hooks("Snapshot", names=names)

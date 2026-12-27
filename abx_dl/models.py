@@ -15,12 +15,14 @@ import re
 import socket
 import sysconfig
 from datetime import UTC, datetime
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
 from abxpkg import BinaryOverrides
 from pydantic import BaseModel, ConfigDict, Field
+from typing_extensions import TypedDict
 
 from .output_files import OutputFile
 
@@ -122,11 +124,22 @@ class RequiredBinary(BaseModel):
     overrides: BinaryOverrides = Field(default_factory=dict)
 
 
+class InputSelector(TypedDict, total=False):
+    mimetype: list[str]
+    primary: bool
+
+
 class HookConfig(BaseModel):
     urls: list[str] = Field(default_factory=list)
     after: list[str] = Field(default_factory=list)
-    inputs: list[str] = Field(default_factory=list)
+    inputs: list[str] | InputSelector = Field(default_factory=list)
     run: Literal["each", "all"] | None = None
+
+    def matches_input(self, path: str, mimetype: str, primary: bool) -> bool:
+        if isinstance(self.inputs, list):
+            return any(fnmatchcase(path, pattern) for pattern in self.inputs)
+        types = self.inputs.get("mimetype")
+        return (not self.inputs.get("primary") or primary) and (not types or any(fnmatchcase(mimetype, pattern) for pattern in types))
 
 
 class PluginConfig(BaseModel):
@@ -184,6 +197,7 @@ class Plugin(BaseModel):
         return {
             pattern.partition("/")[0]
             for rule in self.config.hooks.values()
+            if isinstance(rule.inputs, list)
             for pattern in rule.inputs
             if "/" in pattern and not any(c in pattern.partition("/")[0] for c in "*?[")
         }

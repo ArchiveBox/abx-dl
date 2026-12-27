@@ -1367,8 +1367,10 @@ def test_real_js_snapshot_hook_replays_early_sigterm_to_late_cleanup_handler(tmp
             future=60.0,
             plugin_name=plugin.name,
             hook_name=hook.name,
-            where=lambda event: event.line.startswith("{")
-            and json.loads(event.line) == {"type": "Process", "status": "ready", "output_str": "staticfile listener attached"},
+            where=lambda event: (
+                event.line.startswith("{")
+                and json.loads(event.line) == {"type": "Process", "status": "ready", "output_str": "staticfile listener attached"}
+            ),
         )
         assert isinstance(ready, ProcessStdoutEvent)
         # The hook-ready waiter above and SnapshotService both resume from the
@@ -3862,3 +3864,29 @@ def test_warm_hook_uses_cached_interpreter(tmp_path):
         assert "https://archivebox.io/" in (snapshot / hook.plugin_name / "urls.jsonl").read_text()
         assert "import time:" in result.stderr
         assert ("abxpkg.cli" in result.stderr) == (run == "cold")
+
+
+def test_each_consumes_each_published_path_once(tmp_path: Path) -> None:
+    source = tmp_path / "links.html"
+    source.write_text('<a href="https://archivebox.io/">https://archivebox.io/</a>')
+    output_dir = tmp_path / "run"
+    selected = PluginCatalog.discover().select(["parse_txt_urls", "parse_html_urls", "hashes"])
+    rule = selected["hashes"].config.hooks["hashes"]
+    rule.inputs = ["parse_*/urls.jsonl"]
+    rule.run = "each"
+    bus = create_bus(total_timeout=120.0, name=f"published_files_{tmp_path.name}")
+    sources = []
+
+    async def on_ProcessEvent(event: ProcessEvent) -> None:
+        if event.plugin_name == "hashes":
+            sources.extend(Path(arg.removeprefix("--source=")) for arg in event.hook_args if arg.startswith("--source="))
+
+    bus.on(ProcessEvent, on_ProcessEvent)
+    results = _run_download(source.as_uri(), selected, output_dir, auto_install=False, bus=bus)
+    expected = [output_dir / name / "urls.jsonl" for name in ("parse_html_urls", "parse_txt_urls")]
+    assert all(path.is_file() for path in expected), [(r.plugin, r.status, r.output_str) for r in results]
+    assert sorted(sources) == expected
+    manifest = json.loads((output_dir / "hashes/hashes.json").read_text())
+    hashes = {item["path"]: item["hash"] for item in manifest["files"]}
+    for path in expected:
+        assert hashes[str(path.relative_to(output_dir))] == hashlib.sha256(path.read_bytes()).hexdigest()
