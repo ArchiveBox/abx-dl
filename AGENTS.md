@@ -1,6 +1,6 @@
 # abx-dl Agent Guide
 
-`abx-dl` is the standalone downloader/extractor CLI that runs ArchiveBox plugin hooks without a full ArchiveBox collection. Keep this repo on `main`.
+`abx-dl` is the standalone CLI that runs ArchiveBox plugin hooks without a full ArchiveBox collection. Keep this repo on `main`.
 
 ## Shared Standards
 

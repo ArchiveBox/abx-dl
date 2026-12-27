@@ -1,6 +1,6 @@
 ---
 name: abx-dl
-description: Use this when working on the standalone ArchiveBox downloader CLI, extractor orchestration, plugin execution, config, and output verification.
+description: Use this when working on the abx-dl CLI, extractor orchestration, plugin execution, config, and output verification.
 ---
 
 # abx-dl

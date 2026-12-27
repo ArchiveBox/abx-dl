@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
-# Dockerfile for abx-dl. This image owns the shared downloader runtime layer:
-# Python, Node, abx-dl/abxpkg/abx-plugins, Chromium, and downloader plugin-managed tools.
-# WHY: abx-dl is the reusable downloader runtime. Only extraction dependencies
+# Dockerfile for abx-dl. This image owns the shared runtime layer:
+# Python, Node, abx-dl/abxpkg/abx-plugins, Chromium, and tools installed by abx-dl plugins.
+# WHY: abx-dl is the standalone CLI. Only extraction dependencies
 # belong here. ArchiveBox-only services (Sonic, OpenCode, supervisor, Django)
 # must be installed in ArchiveBox's added layers, never this shared base.
 # REQUIRED INSTALLATION CONTRACT — do not work around failures:
@@ -127,7 +127,7 @@ RUN (echo "[i] Docker build for abx-dl starting..." \
     && sed -n '1,7p' /etc/os-release \
     ) | tee -a /VERSION.txt
 
-# Bootstrap packages only. Downloader/browser/media runtimes are installed by
+# Bootstrap packages only. Plugin dependencies are installed by
 # their owning plugin install hooks in separate layers below.
 # Official Node 26 binaries link libatomic; copying /usr/local from the Node
 # image does not copy that system library. It must exist before plugin installs.
@@ -272,7 +272,7 @@ RUN echo "[*] Setting up $ARCHIVEBOX_USER user uid=${DEFAULT_ARCHIVEBOX_UID}..."
 # providers persist installations under ABXPKG_LIB_DIR or system package paths.
 RUN --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
     --mount=type=cache,target=/var/tmp/abxpkg-cache,sharing=locked,mode=1777,id=abxpkg-tmp-$TARGETARCH$TARGETVARIANT \
-    echo "[+] Installing Chrome, then the complete downloader plugin catalog..." \
+    echo "[+] Installing Chrome, then all abx-dl plugins..." \
     && export HOME=/var/tmp/abxpkg-cache XDG_CACHE_HOME=/var/tmp/abxpkg-cache ABXPKG_TMP_CACHE_DIR=/var/tmp/abxpkg-cache \
     # Let uv compile each tool with its own interpreter during installation.
     # Wheels can include source for other Python versions that is never imported;
@@ -284,7 +284,7 @@ RUN --mount=type=bind,from=abx-dl-builder,source=/venv,target=/venv,rw \
     # dependencies. Later installs cannot deduplicate an existing copied tree.
     && export UV_LINK_MODE=hardlink npm_config_package_import_method=hardlink \
     && abx-dl install chrome \
-    # Explicit names install every downloader plugin, including disabled opt-ins.
+    # Explicit names install every abx-dl plugin, including disabled opt-ins.
     # Keep package caches on this layer's filesystem until installs finish.
     && abx-dl install --debug $ABX_DOCKER_PLUGINS \
     # Wheels and native addons may ship compiler debug data (curl-cffi adds 32 MiB).

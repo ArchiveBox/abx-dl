@@ -868,7 +868,7 @@ class LiveBusUI:
     """Present hook progress and results without changing the hook protocol.
 
     Historical trap: background hooks gained a first-stdout readiness boundary
-    (plugins 1ff2e065 / downloader 8701183e). The older stdout-first completion
+    (abx-plugins 1ff2e065 / abx-dl 8701183e). The older stdout-first completion
     fallback then mistook "started" for the final result and hid later stderr
     diagnostics. Readiness is a scheduling signal, not a display-priority rule.
     Keep channel provenance until choosing the summary; neither merging streams

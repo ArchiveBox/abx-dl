@@ -3,7 +3,7 @@
 The catalog knows only about plugin directories, declarative manifests, and
 hook files.  It deliberately has no persistence or application-framework
 integration; applications such as ArchiveBox can keep those concerns in their
-own adapters while sharing the exact inventory used by the downloader CLI.
+own adapters while sharing the exact inventory used by the abx-dl CLI.
 """
 
 from __future__ import annotations
