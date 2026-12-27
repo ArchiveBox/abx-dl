@@ -155,7 +155,7 @@ jobs:
       - name: Set up Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-        with:
+        with: &buildx-settings
           version: v0.35.0
           driver-opts: image=moby/buildkit:v0.31.2
 
@@ -237,10 +237,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Push directly from BuildKit so release builds do not load, recompress,
-      # retag, and upload the same multi-hundred-MiB image a second time.
-      - name: Build image
-        id: docker_build
+      # Export only the final layers. BuildKit's built-in zstd encoder already
+      # reaches its highest setting at 10, so higher numeric levels do nothing.
+      - name: Build image and export release layers
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
@@ -249,40 +248,50 @@ jobs:
           load: ${{ !inputs.push_digests }}
           tags: ${{ !inputs.push_digests && matrix.local_tag || '' }}
           labels: ${{ steps.docker_meta.outputs.labels }}
-          build-args: |
+          build-args: &docker-args |
             ABXBUS_VERSION=${{ env.ABXBUS_VERSION }}
             DIST_ABXPKG_VERSION=${{ env.ABXPKG_VERSION }}
             ABX_PLUGINS_VERSION=${{ env.ABX_PLUGINS_VERSION }}
             ABX_DL_VERSION=${{ env.ABX_DL_VERSION }}
             ABX_DL_COMMIT_HASH=${{ github.sha }}
-          build-contexts: |
+          build-contexts: &docker-contexts |
             abxbus=${{ runner.temp }}/abxbus
             abxpkg=${{ runner.temp }}/abxpkg
             abx-plugins=${{ runner.temp }}/abx-plugins
           platforms: ${{ matrix.platform }}
-          # BuildKit's encoder maps levels 6–9 to SpeedBetterCompression;
-          # level 10 selects SpeedBestCompression. Use it for new layers:
-          # the complete plugin layer shrinks ~55 MiB without removing files.
-          # Keep the existing image size gates.
-          # Convert inherited gzip layers too (the Debian base saves ~7 MiB).
-          # BuildKit reuses existing zstd blobs, including converted variants;
-          # force-compression does not recompress layers already in this format.
-          outputs: |
-            ${{ inputs.push_digests && format('type=image,"name={0},{1}",push-by-digest=true,name-canonical=true,push=true,compression=zstd,compression-level=10,force-compression=true', env.DOCKERHUB_IMAGE, env.GHCR_IMAGE) || '' }}
-          # Keep one cache authority. A separate GHA cache can retain gzip
-          # variants of these same layers; BuildKit may then choose those over
-          # the published zstd blobs, making an otherwise identical image larger and
-          # forcing downstream ArchiveBox over its compressed-size limit.
-          # Reuse the newest tested Docker layers even while the rest of CI
-          # is running; :main remains the fully released fallback.
+          outputs: ${{ inputs.push_digests && 'type=cacheonly' || '' }}
           cache-from: |
             type=registry,ref=${{ env.DOCKERHUB_IMAGE }}:main-unstable
             type=registry,ref=${{ env.DOCKERHUB_IMAGE }}:main
-          # Inline metadata makes the published compressed blobs reusable
-          # without uploading a second copy to a hidden cache backend.
-          # Compression is part of blob identity, not exporter-only formatting.
-          cache-to: |
-            ${{ inputs.push_digests && 'type=inline' || '' }}
+          cache-to: ${{ inputs.push_digests && format('type=local,dest={0}/layers,mode=min,compression=zstd,force-compression=true', runner.temp) || '' }}
+
+      - name: Compress new release layers
+        if: inputs.push_digests
+        run: '"$UV_BINARY" run --no-project --python 3.14 .github/compress_docker_cache.py "$RUNNER_TEMP/layers"'
+
+      # A clean builder ensures the original larger blobs cannot win cache
+      # selection. BuildKit still owns the final manifest, provenance and push.
+      - name: Set up Docker Buildx for export
+        id: exporter
+        if: inputs.push_digests
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with: *buildx-settings
+
+      - name: Push the image by digest
+        id: docker_build
+        if: inputs.push_digests
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ./Dockerfile
+          builder: ${{ steps.exporter.outputs.name }}
+          labels: ${{ steps.docker_meta.outputs.labels }}
+          build-args: *docker-args
+          build-contexts: *docker-contexts
+          platforms: ${{ matrix.platform }}
+          cache-from: type=local,src=${{ runner.temp }}/layers
+          cache-to: type=inline
+          outputs: type=image,"name=${{ env.DOCKERHUB_IMAGE }},${{ env.GHCR_IMAGE }}",push-by-digest=true,name-canonical=true,push=true,compression=zstd,compression-level=10,force-compression=true
 
       # OIDC credentials are short-lived; build time must not consume the
       # credentials used by the separate acceptance phase.
