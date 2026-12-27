@@ -61,7 +61,7 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
     except FileNotFoundError:
         config_text = None
     if config_text is not None:
-        plugin.manifest = json.loads(config_text)
+        plugin.manifest = {**plugin_utils.CONFIG_SCHEMA_DEFAULTS, **json.loads(config_text)}
         plugin.config = PluginConfig.model_validate(plugin.manifest)
         if not _plugin_runtime_enabled(plugin.config, runtime=runtime):
             return None
