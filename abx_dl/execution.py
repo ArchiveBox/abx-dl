@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from .models import Hook, PluginCommand
 
-# Manifest commands use subprocesses directly. Loading their helper must not
+# Plugin commands use subprocesses directly. Loading their helper must not
 # initialize the event bus and every capture service before a command runs.
 if TYPE_CHECKING:
     from abxbus import EventBus

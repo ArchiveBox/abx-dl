@@ -72,6 +72,16 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
     # checks execute permission before a hook enters the catalog.
     with os.scandir(plugin_dir) as entries:
         for entry in entries:
+            if entry.name == "commands" and entry.is_dir():
+                with os.scandir(entry.path) as commands:
+                    for command in commands:
+                        if command.name.startswith(".") or not command.is_file() or not os.access(command.path, os.X_OK):
+                            continue
+                        name = Path(command.name).stem
+                        if name in plugin.config.commands:
+                            raise ValueError(f"{plugin.name}: duplicate command {name!r}")
+                        plugin.config.commands[name] = [f"commands/{command.name}"]
+                continue
             if not entry.name.startswith("on_") or not entry.is_file() or not os.access(entry.path, os.X_OK):
                 continue
             parsed = parse_hook_filename(entry.name)
@@ -329,7 +339,7 @@ class PluginCatalog(Mapping[str, Plugin]):
         return template if template.is_file() else None
 
     def command(self, plugin_name: str, command_name: str) -> PluginCommand | None:
-        """Resolve one manifest-declared executable without interpreting it."""
+        """Resolve one plugin executable without interpreting it."""
         plugin = self.plugins[plugin_name]
         command = plugin.config.commands.get(command_name)
         if not command:

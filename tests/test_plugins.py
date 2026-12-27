@@ -406,3 +406,24 @@ def test_snapshot_hook_id_and_url_scopes():
     )
     assert chrome.urls_for(navigate) == ["https://*.archivebox.io/*"]
     assert all(chrome.urls_for(hook) == bluesky.config.urls for hook in chrome.filter_hooks("Snapshot") if hook != navigate)
+
+
+def test_catalog_discovers_plugin_commands_by_executable_name() -> None:
+    catalog = PluginCatalog.discover(runtime="archivebox")
+    commands = {
+        "hashes": "deduplicate",
+        "opencode": "configure-gallery",
+        "importer_readwise": "import",
+        "importer_rss": "import",
+        "importer_search": "import",
+        "importer_sheets": "import",
+        "importers_browser": "import",
+    }
+    for provider, name in commands.items():
+        command = catalog.command(provider, name)
+        assert command is not None
+        assert command.path == catalog[provider].path.resolve() / "commands" / f"{name}.py"
+        assert command.args == []
+        assert os.access(command.path, os.X_OK)
+        assert name not in catalog[provider].manifest.get("commands", {})
+    assert catalog.find_command("deduplicate") == catalog.command("hashes", "deduplicate")

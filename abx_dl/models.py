@@ -100,7 +100,7 @@ class Hook(BaseModel):
 
 
 class PluginCommand(BaseModel):
-    """A manifest-declared executable command owned by one plugin."""
+    """An executable command owned by one plugin."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
