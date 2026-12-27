@@ -75,6 +75,7 @@ from .orchestrator import (
 )
 from .output_files import OutputFile
 from .tables import binary_dependency_status, binary_dependency_table
+from .services.base import process_ready_record
 
 
 class ProgressConsole(Console):
@@ -1287,6 +1288,8 @@ class LiveBusUI:
         # the process record retains the complete text, including earlier lines.
         lines = event.line.split("\n") if isinstance(event, ProcessStderrEvent) else [event.line]
         line = next((value.strip() for value in reversed(lines) if value.strip() and not value.lstrip().startswith("{")), "")
+        if not line and isinstance(event, ProcessStdoutEvent) and (ready := process_ready_record(event.line)):
+            line = str(ready.get("output_str") or "").strip()
         if not line:
             return
         existing = self.live_results.get(row_key)

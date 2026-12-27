@@ -99,7 +99,7 @@ class CrawlSetupEvent(BaseEvent):
 
     Emitted by CrawlLifecycleService. Per-hook handlers are registered
     on this event, so they run serially in hook sort order. Crawl setup hooks
-    are expected to prepare shared state and emit no stdout JSONL records.
+    prepare shared state. Background setup hooks emit a Process ready record.
     """
 
     event_handler_concurrency: EventHandlerConcurrencyMode | None = EventHandlerConcurrencyMode.SERIAL
@@ -338,6 +338,9 @@ class ProcessStartedEvent(BaseEvent):
     # The process can exit before the service has inventoried its files.
     # Only this attempt owns that work. Never serialize a running task.
     _completion_task: asyncio.Task[Process | None] | None = PrivateAttr(default=None)
+    # Both the scheduler and stream drain may observe readiness first. Keep it
+    # available after a fast exit moves or deletes the process logs.
+    _reported_ready: bool = PrivateAttr(default=False)
     subprocess: asyncio.subprocess.Process = Field(exclude=True, repr=False)
     stdout_file: Path = Field(exclude=True, repr=False)
     stderr_file: Path = Field(exclude=True, repr=False)
@@ -368,6 +371,7 @@ class ProcessCompletedEvent(BaseEvent):
     # Set from scheduler intent, not inferred from an exit code: the same
     # signal can mean user cancellation, normal recorder cleanup, or a crash.
     cancelled: bool = False
+    reported_ready: bool = False
     output_dir: str
     output_files: list[OutputFile] = Field(default_factory=list)
     is_background: bool = False
@@ -387,6 +391,7 @@ class ProcessStdoutEvent(BaseEvent):
     parses the line and checks for the JSON shape it cares about. In the
     current hook contract:
 
+    - background hooks emit ``{"type": "Process", "status": "ready"}`` once initialized
     - snapshot hooks emit ``{"type": "Snapshot", ...}`` → SnapshotDiscoveredEvent
     - snapshot hooks emit ``{"type": "Tag", ...}`` → TagEvent
     - snapshot hooks emit ``{"type": "ArchiveResult", ...}`` → ArchiveResultEvent
@@ -412,9 +417,8 @@ class ProcessStdoutEvent(BaseEvent):
 class ProcessStderrEvent(BaseEvent):
     """A diagnostic chunk for live progress, NOT a hook protocol record.
 
-    Background hooks deliberately stay silent on stdout until they are ready.
     Stderr can report dependency waits, PID/CDP details or errors before/after
-    that boundary. Giving stderr its own event lets users see those diagnostics
+    the Process ready record. Giving stderr its own event lets users see those diagnostics
     without releasing the scheduler early or interpreting JSON logs as results.
     Never merge this channel into ProcessStdoutEvent for display convenience.
     ``line`` preserves complete diagnostic lines from one read; consumers that

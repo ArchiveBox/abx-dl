@@ -90,7 +90,7 @@ class CrawlService(BaseService):
         self.bus.on(ProcessCompletedEvent, self.on_ProcessCompletedEvent)
 
     async def on_ProcessCompletedEvent(self, event: ProcessCompletedEvent) -> None:
-        if self.abort_requested or not event.is_background or event.status != "failed" or event.cancelled or not event.stdout:
+        if self.abort_requested or not event.is_background or event.status != "failed" or event.cancelled or not event.reported_ready:
             return
         # Snapshot background downloads may fail independently. Here only a
         # required crawl-scoped resource, already handed to capture work, can
@@ -106,8 +106,7 @@ class CrawlService(BaseService):
         )
         if setup is None:
             return
-        # Any stdout is the existing readiness contract. It also covers loss
-        # between publishing readiness and the first CrawlStart admission.
+        # Include losses between publishing readiness and the first CrawlStart admission.
         cleanup = await self.bus.find(CrawlCleanupEvent, event_parent_id=setup.event_parent_id, past=True, future=False)
         if cleanup is not None:
             return

@@ -54,7 +54,7 @@ from ..process_utils import (
     write_pid_file_with_mtime,
     _send_signal,
 )
-from .base import BaseService, wait_for_crawl_resume, wait_for_process_ready, wait_for_process_start
+from .base import BaseService, process_ready_record, wait_for_crawl_resume, wait_for_process_ready, wait_for_process_start
 
 ProcessStatus = Literal["succeeded", "failed", "skipped"]
 
@@ -472,7 +472,7 @@ def _default_sigint_during_prompt():
 class ProcessService(BaseService):
     """Runs hook subprocesses and emits only process-level lifecycle events.
 
-    ProcessService does not interpret hook stdout JSONL. Its job is only to:
+    ProcessService recognizes Process readiness and leaves result records to consumers.
 
     1. spawn the subprocess for a ``ProcessEvent``
     2. emit ``ProcessStartedEvent`` with the live subprocess handle and file paths
@@ -1382,6 +1382,7 @@ class ProcessService(BaseService):
                     exit_code=returncode,
                     status=status,
                     cancelled=cancelled,
+                    reported_ready=started_event._reported_ready,
                     output_dir=event.output_dir,
                     output_files=new_files,
                     is_background=event.is_background,
@@ -1740,8 +1741,10 @@ class ProcessService(BaseService):
             lines = ["".join(lines)]
         for line in lines:
             stripped = line if event_class is ProcessStderrEvent else line.strip()
-            # Background stdout is also a readiness signal. Always deliver it,
-            # even when the owning application filters foreground records.
+            if event_class is ProcessStdoutEvent and event.is_background and not event._reported_ready and line.endswith("\n"):
+                event._reported_ready = process_ready_record(line[:-1]) is not None
+            # Background stdout carries readiness records and live progress.
+            # Deliver both even when the application filters foreground records.
             if (
                 event_class is ProcessStdoutEvent
                 and not event.is_background

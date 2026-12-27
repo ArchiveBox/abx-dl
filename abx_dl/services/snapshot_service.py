@@ -711,7 +711,7 @@ class SnapshotService(BaseService):
             or not event.hook_name.endswith(".daemon.bg")
             or event.status != "failed"
             or event.cancelled
-            or not event.stdout
+            or not event.reported_ready
             or Path(event.output_dir) != self.output_dir / event.plugin_name
             or not any(event.plugin_name in plugin.config.required_plugins for plugin, _hook in self.hooks)
         ):

@@ -384,3 +384,44 @@ def test_foreground_stdout_filter_preserves_parser_output(tmp_path: Path):
             await bus.destroy(clear=True)
 
     asyncio.run(run())
+
+
+def test_background_output_before_failed_exit_does_not_release_readiness(tmp_path: Path):
+    """Real git diff emits ordinary output then exits with 1 when files differ."""
+    import shutil
+
+    from abx_dl.services.base import ProcessExitedBeforeReadyError, wait_for_process_ready
+
+    left, right = tmp_path / "left.txt", tmp_path / "right.txt"
+    left.write_text("before\n")
+    right.write_text("after" * 25000 + "\n")
+    git = shutil.which("git")
+    assert git
+
+    async def run():
+        args = ["diff", "--no-index", str(left), str(right)]
+        stdout, stderr = tmp_path / "stdout.log", tmp_path / "stderr.log"
+        with stdout.open("wb") as out, stderr.open("wb") as err:
+            child = await asyncio.create_subprocess_exec(git, *args, stdout=out, stderr=err)
+            assert await child.wait() == 1
+        assert stdout.read_bytes().startswith(b"diff --git")
+        started = ProcessStartedEvent(
+            plugin_name="git",
+            hook_name="git",
+            hook_path=git,
+            hook_args=args,
+            output_dir=str(tmp_path),
+            env=dict(os.environ),
+            timeout=10,
+            pid=child.pid,
+            subprocess=child,
+            stdout_file=stdout,
+            stderr_file=stderr,
+            pid_file=tmp_path / "git.pid",
+            files_before=set(),
+            is_background=True,
+        )
+        with pytest.raises(ProcessExitedBeforeReadyError, match="exited before readiness"):
+            await wait_for_process_ready(started, timeout=2)
+
+    asyncio.run(run())

@@ -1,14 +1,16 @@
 """Base service class for shared bus/service utilities."""
 
 import asyncio
+import json
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 from weakref import WeakKeyDictionary
 from collections.abc import Awaitable, Callable
 
 from abxbus import BaseEvent, EventBus
 
 from ..events import (
+    PROCESS_EXIT_SKIPPED,
     CrawlAbortEvent,
     CrawlPauseEvent,
     CrawlResumeAndRetryEvent,
@@ -27,7 +29,7 @@ def _log_tail(path: Path, limit: int = 4096) -> str:
     try:
         with path.open("rb") as log_file:
             log_file.seek(max(0, path.stat().st_size - limit))
-            return log_file.read().decode(errors="replace").strip()
+            return log_file.read(limit).decode(errors="replace").strip()
     except OSError:
         return ""
 
@@ -114,56 +116,78 @@ async def wait_for_process_start(bus: EventBus, command: ProcessEvent, timeout: 
     return outcome if isinstance(outcome, ProcessStartedEvent) else None
 
 
+_READY_RECORD_LIMIT = 4096
+_READY_READ_SIZE = 64 * 1024
+
+
+def process_ready_record(line: bytes | str) -> dict[str, Any] | None:
+    """Recognize a small Process ready record, never infer readiness from progress."""
+    if len(line) > _READY_RECORD_LIMIT or not line.lstrip().startswith(b"{" if isinstance(line, bytes) else "{"):
+        return None
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(record, dict) and record.get("type") == "Process" and record.get("status") == "ready":
+        return record
+    return None
+
+
+def _read_stdout(path: Path, offset: int) -> bytes:
+    try:
+        if path.stat().st_size > offset:
+            with path.open("rb") as log:
+                log.seek(offset)
+                return log.read(_READY_READ_SIZE)
+    except FileNotFoundError:
+        # Completion may already have moved or removed the logs.
+        pass
+    return b""
+
+
 async def wait_for_process_ready(
     started_event: ProcessStartedEvent,
     timeout: float,
     abort_requested: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
-    """Wait for readiness, not for a successful ArchiveResult.
+    """Wait for the hook to install listeners or hand off finite work.
 
-    Spawning an OS process does not mean it has installed its listeners or
-    attached to Chrome. In short captures the scheduler can otherwise reach
-    cleanup and kill a background hook before it has initialized. A live hook
-    must write stdout only once the next hook may safely start; earlier
-    diagnostics belong on stderr. Successful process exit also releases this
-    barrier because there is no longer a live hook waiting to initialize.
-
-    Read the actual stdout file, independently of JSONL parsing/event delivery
-    (see 86174379). Requiring an ArchiveResult here would couple readiness to
-    output production and encourage hooks to report success before capturing
-    anything. Any stdout satisfies readiness; only ArchiveResultService owns
-    result status, and this function must never promote it to succeeded.
-
-    Readiness and display precedence are intentionally different contracts.
-    Users need stderr progress while a hook is still initializing, but seeing
-    "connecting" must not let dependent hooks run before that connection works.
-    Conversely, the initial stdout readiness line must not pin the CLI's final
-    summary to "started" after later diagnostics or an actual result arrive.
-    LiveBusUI owns that presentation policy; do not change this barrier to make
-    a progress row update, or merge stderr into stdout to make it visible.
+    Read LF-framed Process records independently of event delivery (86174379).
+    Diagnostics and ArchiveResults can arrive before readiness. A successful or
+    skipped exit also releases the barrier. ArchiveResultService owns results.
     """
+    offset = 0
+    pending = b""
     hook_kind = "Background hook" if started_event.is_background else "Foreground hook"
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
         if abort_requested is not None and await abort_requested():
             return
-        try:
-            if started_event.stdout_file.stat().st_size > 0:
-                return
-        except FileNotFoundError:
-            # Successful completion removes logs in a worker thread. Check
-            # the process below even if its log disappears during readiness.
-            pass
-
         if started_event.interruption_done is not None:
             # A deliberately stopped startup is a user decision, not a readiness
             # failure. Wait through skip/retry bookkeeping before advancing.
             await started_event.interruption_done.wait()
             return
         returncode = started_event.subprocess.returncode
-        if returncode is not None:
-            if not started_event.is_background or returncode == 0:
+        if returncode is not None and (not started_event.is_background or returncode in (0, PROCESS_EXIT_SKIPPED)):
+            return
+        if started_event._reported_ready:
+            return
+        chunk = await asyncio.to_thread(_read_stdout, started_event.stdout_file, offset)
+        if chunk:
+            offset += len(chunk)
+            lines = (pending + chunk).split(b"\n")
+            # Keep one byte over the limit so a suffix of a long diagnostic
+            # can never be mistaken for a new record on the next read.
+            pending = lines.pop()[: _READY_RECORD_LIMIT + 1]
+            if any(process_ready_record(line) is not None for line in lines):
+                started_event._reported_ready = True
                 return
+            if len(chunk) == _READY_READ_SIZE:
+                continue
+        if started_event._reported_ready:
+            return
+        if returncode is not None:
             failure: type[RuntimeError] = ProcessExitedBeforeReadyError
             reason = f"exited before readiness (exit code {returncode})"
             break

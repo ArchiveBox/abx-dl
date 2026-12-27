@@ -1367,7 +1367,8 @@ def test_real_js_snapshot_hook_replays_early_sigterm_to_late_cleanup_handler(tmp
             future=60.0,
             plugin_name=plugin.name,
             hook_name=hook.name,
-            where=lambda event: event.line == "staticfile listener attached",
+            where=lambda event: event.line.startswith("{")
+            and json.loads(event.line) == {"type": "Process", "status": "ready", "output_str": "staticfile listener attached"},
         )
         assert isinstance(ready, ProcessStdoutEvent)
         # The hook-ready waiter above and SnapshotService both resume from the
@@ -3253,7 +3254,7 @@ def test_snapshot_hook_waits_only_for_started_output_producers(tmp_path: Path, h
         """import sys
 from pathlib import Path
 from urllib.request import urlopen
-print("ready before the response body", flush=True)
+print('{"type":"Process","status":"ready","output_str":"ready before the response body"}', flush=True)
 with urlopen(sys.argv[1].split("=", 1)[1]) as response:
     Path("document.txt").write_bytes(response.read())
 """,
@@ -3267,7 +3268,7 @@ def stop(*_):
     Path("stopped").touch()
     raise SystemExit(0)
 signal.signal(signal.SIGTERM, stop)
-print("observer ready", flush=True)
+print('{"type":"Process","status":"ready","output_str":"observer ready"}', flush=True)
 signal.pause()
 """,
     )

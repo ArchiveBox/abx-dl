@@ -89,7 +89,7 @@ class ArchiveResultService(BaseService):
        Uses ``bus.find()`` to check whether an ArchiveResultEvent was already
        emitted for this hook, avoiding the need for manual pending-state tracking.
 
-    Plain stdout is the scheduler's readiness signal, not a success record.
+    A Process ready record releases the scheduler without reporting success.
     Hooks must explicitly report the output they actually produced. Do not
     restore directory-based success inference (removed in 40c5e547): several
     hooks/retries share a directory containing metadata, partial or old files.
