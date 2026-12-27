@@ -17,8 +17,9 @@ from typing import ClassVar
 from collections.abc import Awaitable, Callable
 
 from abxbus import BaseEvent, EventBus
+from abx_plugins.plugins.base.utils import matches_url
 
-from ..catalog import PluginCatalog
+from ..catalog import PluginCatalog, order_hooks
 from pydantic import ValidationError
 
 from ..config import RuntimeConfig, get_plugin_env
@@ -38,7 +39,7 @@ from ..events import (
 )
 from ..limits import parse_filesize_to_bytes
 from ..models import Snapshot
-from ..models import ArchiveResult, Hook, Plugin, PluginEnv, SnapshotInputURLPattern, write_jsonl
+from ..models import ArchiveResult, Hook, Plugin, PluginEnv, write_jsonl
 from ..output_files import remove_empty_output_dirs
 from .base import (
     BaseService,
@@ -59,7 +60,7 @@ async def _run_event_now(event: BaseEvent, timeout: float | None = None) -> Base
     return event
 
 
-def _matches_input_url(url: str, pattern: SnapshotInputURLPattern) -> bool | None:
+def _matches_input_url(url: str, patterns: list[str]) -> bool | None:
     # Only decide for ordinary absolute URLs whose authority also has
     # unambiguous browser semantics. The hook owns every other case.
     if not url.isascii() or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url) or "\\" in url:
@@ -86,10 +87,7 @@ def _matches_input_url(url: str, pattern: SnapshotInputURLPattern) -> bool | Non
         re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) and not label.startswith("xn--") for label in labels
     ):
         return None
-    # Some providers have separate sharing, regional or document domains.
-    # Match on label boundaries so lookalike suffixes cannot qualify.
-    domains = [pattern.domain] if isinstance(pattern.domain, str) else pattern.domain
-    return parsed.scheme == pattern.scheme and any(host == domain or host.endswith("." + domain) for domain in domains)
+    return matches_url(parsed, patterns)
 
 
 def _read_input_urls(source: Path, requested_url: str, exit_code: int) -> tuple[str, ...] | None:
@@ -108,14 +106,14 @@ def _read_input_urls(source: Path, requested_url: str, exit_code: int) -> tuple[
     if not isinstance(nav, dict) or exit_code not in (0, 1):
         return None
     initial_url = nav.get("url")
-    final_url = nav.get("finalUrl") or nav.get("pageUrl")
-    if not (isinstance(initial_url, str) and initial_url and isinstance(final_url, str) and final_url):
+    observed = [nav[key] for key in ("finalUrl", "pageUrl") if nav.get(key) is not None]
+    if not observed or not all(isinstance(url, str) and url for url in (initial_url, *observed)):
         return None
     # A failed request can leave the new tab on its empty document. It
     # cannot match an HTTP provider, so only the source URLs matter.
-    if exit_code == 1 and final_url in ("about:blank", "chrome-error://chromewebdata/"):
-        return requested_url, initial_url
-    return requested_url, initial_url, final_url
+    if exit_code == 1:
+        observed = [url for url in observed if url not in ("about:blank", "chrome-error://chromewebdata/")]
+    return tuple(dict.fromkeys((requested_url, initial_url, *observed)))
 
 
 def _write_unrelated_input_result(output_dir: Path, result: ArchiveResult, *, also_print: bool) -> bool:
@@ -132,9 +130,9 @@ def _write_unrelated_input_result(output_dir: Path, result: ArchiveResult, *, al
 
 
 @dataclass
-class _SnapshotInputURLPatterns:
-    by_file: dict[Path, list[tuple[str, str, SnapshotInputURLPattern]]] = field(default_factory=dict)
-    matches: dict[tuple[str, str], bool] = field(default_factory=dict)
+class _SnapshotURLs:
+    pending: list[tuple[str, str, list[str]]] = field(default_factory=list)
+    excluded: set[tuple[str, str]] = field(default_factory=set)
     preparing: list[asyncio.Task[None]] = field(default_factory=list)
     prepared_dirs: dict[Path, asyncio.Event] = field(default_factory=dict)
 
@@ -234,12 +232,13 @@ class SnapshotService(BaseService):
             for hook in plugin.filter_hooks("Snapshot"):
                 if (
                     selected_hook_names is not None
+                    and hook.id not in selected_hook_names
                     and hook.name not in selected_hook_names
                     and Path(hook.name).stem not in selected_hook_names
                 ):
                     continue
                 self.hooks.append((plugin, hook))
-        self.hooks.sort(key=lambda item: item[1].sort_key)
+        self.hooks = order_hooks(self.hooks)
         self.snapshot_phase_timeout = snapshot_phase_timeout
         self.snapshot_cleanup_phase_timeout = snapshot_cleanup_phase_timeout
         self.abort_requested = False
@@ -395,15 +394,17 @@ class SnapshotService(BaseService):
                 for event in ready.values():
                     event.set()
 
-    async def _wait_for_hook_outputs(self, event: SnapshotEvent, groups: list[str]) -> None:
+    async def _wait_for_hook_outputs(self, event: SnapshotEvent, consumer: Hook, inputs: list[str]) -> None:
         # The manifest opts a specific hook in; readiness never promises files
         # are final. Only earlier, successfully spawned producers in this
         # snapshot can block their consumer, not unselected or disabled hooks.
-        producer_keys = {
-            (plugin.name, hook.name)
-            for plugin, hook in self.hooks
-            if hook.is_background and not set(groups).isdisjoint(plugin.config.hook_output_groups.get(hook.name, ()))
-        }
+        sources = {pattern.partition("/")[0] for pattern in inputs}
+        producer_keys = set()
+        for plugin, hook in self.hooks:
+            if hook is consumer:
+                break
+            if hook.is_background and plugin.name in sources:
+                producer_keys.add((plugin.name, hook.name))
         if not producer_keys:
             return
 
@@ -457,10 +458,10 @@ class SnapshotService(BaseService):
     async def _prepare_input_url_outputs(
         self,
         completed: ProcessCompletedEvent,
-        patterns: _SnapshotInputURLPatterns,
+        patterns: _SnapshotURLs,
         stop: asyncio.Event,
     ) -> None:
-        if not patterns.by_file or completed.cancelled:
+        if not patterns.pending or completed.cancelled:
             return
         source_dir = Path(completed.output_dir)
         matching_dirs: dict[Path, None] = {}
@@ -468,9 +469,9 @@ class SnapshotService(BaseService):
             source = (self.output_dir if getattr(output, "root_relative", False) else source_dir) / output.path
             # Only this foreground child publishing a new marker proves that
             # navigation belongs to the current attempt, not an earlier run.
-            candidates = patterns.by_file.pop(source, ())
-            if not candidates:
+            if source != self.output_dir / "chrome/navigation.json":
                 continue
+            candidates, patterns.pending = patterns.pending, []
             urls = await asyncio.to_thread(_read_input_urls, source, self.url, completed.exit_code)
             if urls is None:
                 continue
@@ -479,7 +480,7 @@ class SnapshotService(BaseService):
                 if True in matches:
                     matching_dirs[self.output_dir / plugin_name] = None
                 elif all(value is False for value in matches):
-                    patterns.matches[(plugin_name, hook_name)] = False
+                    patterns.excluded.add((plugin_name, hook_name))
         if matching_dirs:
             ready = {path: asyncio.Event() for path in matching_dirs if path not in patterns.prepared_dirs}
             patterns.prepared_dirs.update(ready)
@@ -490,10 +491,13 @@ class SnapshotService(BaseService):
         self,
         plugin: Plugin,
         hook: Hook,
-        patterns: _SnapshotInputURLPatterns,
+        patterns: _SnapshotURLs,
         stop: asyncio.Event,
     ):
         """Create the concrete SnapshotEvent handler for one snapshot hook."""
+
+        rule = plugin.config.hooks.get(hook.action)
+        settled = bool(rule and rule.run == "all")
 
         async def on_SnapshotEvent__hook(event: SnapshotEvent) -> None:
             if event.output_dir != str(self.output_dir) or event.snapshot_id != self.snapshot.id:
@@ -503,11 +507,7 @@ class SnapshotService(BaseService):
                 # A required resource can disappear while a dependent daemon is
                 # starting. Release its readiness wait so cleanup can stop it,
                 # while still allowing consumers of settled files to run.
-                return (
-                    event._force_stop_signal.is_set()
-                    or (not plugin.config.wait_for_background_cleanup and self._capture_stopped())
-                    or await self.should_abort()
-                )
+                return event._force_stop_signal.is_set() or (not settled and self._capture_stopped()) or await self.should_abort()
 
             if await should_stop():
                 return
@@ -518,7 +518,7 @@ class SnapshotService(BaseService):
             # background producers as a side effect of skipping their hook.
             # Consecutive readers share one flush. Rechecking the full shutdown
             # graph and all completion records for every reader is unnecessary.
-            if plugin.config.wait_for_background_cleanup and not event._background_cleaned:
+            if settled and not event._background_cleaned:
                 cleanup_event = SnapshotCleanupEvent(
                     url=event.url,
                     snapshot_id=event.snapshot_id,
@@ -531,8 +531,8 @@ class SnapshotService(BaseService):
             # A full flush already joined every earlier producer, including
             # its retries. Joining a second time here would rethrow a deferred
             # consumer failure before the remaining file readers can run.
-            if not event._background_cleaned and (groups := plugin.config.hook_wait_for_output_groups.get(hook.name)):
-                await self._wait_for_hook_outputs(event, groups)
+            if not event._background_cleaned and rule and rule.inputs and rule.run != "each":
+                await self._wait_for_hook_outputs(event, hook, rule.inputs)
             if await should_stop():
                 return
             plugin_output_dir = self.output_dir / plugin.name
@@ -540,16 +540,13 @@ class SnapshotService(BaseService):
                 await prepared.wait()
                 if await should_stop():
                     return
-            if patterns.matches.get((plugin.name, hook.name)) is False:
-                pattern = plugin.config.input_url_patterns[hook.name]
-                # Config ruled out extraction. The noresults field supplies
-                # the reason, while a hook that actually runs owns its status.
+            if (plugin.name, hook.name) in patterns.excluded:
                 ar = ArchiveResult(
                     snapshot_id=self.snapshot.id,
                     plugin=plugin.name,
                     hook_name=hook.name,
                     status="skipped",
-                    output_str=pattern.noresults,
+                    output_str=f"No matching {plugin.name} URL",
                 )
                 if await asyncio.to_thread(_write_unrelated_input_result, self.output_dir, ar, also_print=self.emit_jsonl):
                     now = datetime.now(UTC).isoformat()
@@ -614,10 +611,10 @@ class SnapshotService(BaseService):
             )
             process_event._snapshot_force_stop_signal = event._force_stop_signal
             if self.defer_output_scan:
-                # Preserve input_url_patterns' proof that a navigation marker
-                # is new to this attempt, without walking the browser profile.
-                process_event._output_paths = tuple(path for path in patterns.by_file if path.is_relative_to(plugin_output_dir))
-            process_event._wait_for_background_cleanup = plugin.config.wait_for_background_cleanup
+                # Track only this attempt's navigation without walking the browser profile.
+                navigation = self.output_dir / "chrome/navigation.json"
+                process_event._output_paths = (navigation,) if patterns.pending and navigation.is_relative_to(plugin_output_dir) else ()
+            process_event._wait_for_background_cleanup = settled
             if hook.is_background:
                 event._background_cleaned = False
                 background_process = event.emit(process_event)
@@ -834,7 +831,7 @@ class SnapshotService(BaseService):
         snapshot_error: BaseException | None = None
         stop_creating_output_dirs = asyncio.Event()
         creating_output_dirs: asyncio.Task[None] | None = None
-        patterns = _SnapshotInputURLPatterns()
+        patterns = _SnapshotURLs()
         try:
             # SnapshotEvent handlers are serial. An earlier real preparation
             # consumer may have failed; the owner must terminalize that failure
@@ -851,9 +848,9 @@ class SnapshotService(BaseService):
                     continue
                 # Preserve speculative mkdir for a known matching hook, but
                 # decide from the current navigation's own completed output.
-                pattern = plugin.config.input_url_patterns.get(hook.name)
+                pattern = plugin.urls_for(hook)
                 if pattern and not hook.is_background:
-                    patterns.by_file.setdefault(self.output_dir / pattern.navigation_file, []).append((plugin.name, hook.name, pattern))
+                    patterns.pending.append((plugin.name, hook.name, pattern))
                 else:
                     plugin_output_dirs[self.output_dir / plugin.name] = None
             creating_output_dirs = asyncio.create_task(
@@ -868,7 +865,8 @@ class SnapshotService(BaseService):
                 # A size limit or lost recorder stops acquisition. Plugins that
                 # explicitly wait for cleanup still need to process what survived.
                 # A real abort or lost ownership takes precedence over both.
-                if not plugin.config.wait_for_background_cleanup and self._capture_stopped():
+                rule = plugin.config.hooks.get(hook.action)
+                if not (rule and rule.run == "all") and self._capture_stopped():
                     continue
                 await self.on_SnapshotEvent__for_hook(plugin, hook, patterns, stop_creating_output_dirs)(event)
         except BaseException as error:

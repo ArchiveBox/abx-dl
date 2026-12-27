@@ -9,6 +9,8 @@ own adapters while sharing the exact inventory used by the abx-dl CLI.
 from __future__ import annotations
 
 import json
+import heapq
+from graphlib import TopologicalSorter
 import mimetypes
 import os
 from collections import defaultdict
@@ -88,6 +90,33 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
                 ),
             )
     return plugin
+
+
+def order_hooks(hooks: Iterable[tuple[Plugin, Hook]]) -> list[tuple[Plugin, Hook]]:
+    """Numbered order breaks ties among ready hooks in the selected event."""
+    selected = sorted(hooks, key=lambda item: item[1].sort_key)
+    if not any(rule.after for plugin, _ in selected for rule in plugin.config.hooks.values()):
+        return selected
+    positions = {hook.id: i for i, (_, hook) in enumerate(selected)}
+    if len(positions) != len(selected):
+        raise ValueError("Hook actions must be unique within a plugin and event")
+    graph = TopologicalSorter()
+    for i, (plugin, hook) in enumerate(selected):
+        rule = plugin.config.hooks.get(hook.action)
+        # Ordering never enables a plugin omitted by this capture.
+        after = rule.after if rule else ()
+        graph.add(i, *(positions[name] for name in after if name in positions))
+    graph.prepare()
+    ready = list(graph.get_ready())
+    heapq.heapify(ready)
+    ordered = []
+    while ready:
+        index = heapq.heappop(ready)
+        ordered.append(selected[index])
+        graph.done(index)
+        for successor in graph.get_ready():
+            heapq.heappush(ready, successor)
+    return ordered
 
 
 @dataclass(frozen=True)
@@ -275,7 +304,7 @@ class PluginCatalog(Mapping[str, Plugin]):
         event_name = event_name.removesuffix("Event")
         selected = self.select(names, disabled_names=disabled_names)
         hooks = [(plugin, hook) for plugin in selected.values() for hook in plugin.filter_hooks(event_name)]
-        return sorted(hooks, key=lambda item: item[1].sort_key)
+        return order_hooks(hooks)
 
     def groups(self, *, include_hidden: bool = False) -> dict[str, list[Plugin]]:
         """Group plugins by generic manifest category for presentation clients."""

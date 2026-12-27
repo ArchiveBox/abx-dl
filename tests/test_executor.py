@@ -37,7 +37,7 @@ from abx_dl.events import (
 )
 from abx_dl.execution import build_hook_args, execute_hook, iter_plugin_command
 from abx_dl.catalog import PluginCatalog, PluginConfigResolver
-from abx_dl.models import Hook, PluginCommand, Snapshot, SnapshotInputURLPattern
+from abx_dl.models import Hook, PluginCommand, Snapshot
 from abx_dl.orchestrator import create_bus, download as execute_download, install_plugins, parse_input
 from abx_dl.process_utils import validate_pid_file
 from abx_dl.services.archive_result_service import ArchiveResultService
@@ -46,7 +46,7 @@ from abx_dl.services.base import wait_for_process_ready
 from abx_dl.services.crawl_service import CrawlService
 from abx_dl.services.crawl_lifecycle_service import SnapshotAttemptError
 from abx_dl.services.process_service import ProcessService, _process_command
-from abx_dl.services.snapshot_service import SnapshotService, _matches_input_url
+from abx_dl.services.snapshot_service import SnapshotService, _matches_input_url, _read_input_urls
 from abxpkg.binary_service import BinaryEvent, BinaryRequestEvent, BinaryService
 from pytest_httpserver import HTTPServer
 from werkzeug import Response
@@ -3046,7 +3046,7 @@ def test_noresults_cleanup_removes_only_empty_plugin_directories(
             assert not plugin_dir.exists()
 
 
-def test_snapshot_input_url_patterns_use_final_document_on_http_error(tmp_path: Path, httpserver: HTTPServer) -> None:
+def test_snapshot_urls_use_final_document_on_http_error(tmp_path: Path, httpserver: HTTPServer) -> None:
     httpserver.expect_request("/removed").respond_with_data("<html><title>Removed</title></html>", status=404, content_type="text/html")
     httpserver.expect_request("/favicon.ico").respond_with_data("", status=404)
     url = httpserver.url_for("/removed")
@@ -3076,13 +3076,13 @@ def test_snapshot_input_url_patterns_use_final_document_on_http_error(tmp_path: 
     navigated = [result for result in results if result.hook_name == "on_Snapshot__30_chrome_navigate"]
     assert navigated and all(result.status == "failed" for result in navigated)
     (provider,) = (result for result in results if result.plugin == "figma")
-    assert (provider.status, provider.output_str) == ("skipped", "Not a Figma document")
+    assert (provider.status, provider.output_str) == ("skipped", "No matching figma URL")
     records = list(map(json.loads, (output_dir / "index.jsonl").read_text().splitlines()))
     assert any(row.get("type") == "ArchiveResult" and row.get("id") == provider.id for row in records)
     assert not any(row.get("type") == "Process" and row.get("plugin") == "figma" for row in records)
 
 
-def test_snapshot_input_url_patterns_use_cached_page_on_connection_failure(tmp_path: Path) -> None:
+def test_snapshot_urls_use_cached_page_on_connection_failure(tmp_path: Path) -> None:
     import socket
 
     output_dir = tmp_path / "capture"
@@ -3103,21 +3103,17 @@ def test_snapshot_input_url_patterns_use_cached_page_on_connection_failure(tmp_p
     navigated = [result for result in results if result.hook_name == "on_Snapshot__30_chrome_navigate"]
     assert navigated and all(result.status == "failed" and "net::ERR_CONNECTION_" in result.output_str for result in navigated)
     (provider,) = (result for result in results if result.plugin == "figma")
-    assert (provider.status, provider.output_str) == ("skipped", "Not a Figma document")
+    assert (provider.status, provider.output_str) == ("skipped", "No matching figma URL")
     records = list(map(json.loads, (output_dir / "index.jsonl").read_text().splitlines()))
     assert any(row.get("type") == "ArchiveResult" and row.get("id") == provider.id for row in records)
     assert not any(row.get("type") == "Process" and row.get("plugin") == "figma" for row in records)
 
 
-def test_snapshot_input_url_patterns_recognize_alternate_provider_domains() -> None:
+def test_snapshot_urls_recognize_alternate_provider_domains() -> None:
     # A short link may land on a different host. Only a definitive mismatch
     # on every candidate permits skipping the original provider hook.
-    pattern = SnapshotInputURLPattern(
-        navigation_file="chrome/navigation.json",
-        domain=["we.tl", "wetransfer.com"],
-        scheme="https",
-        noresults="Not a WeTransfer download",
-    )
+    pattern = PluginCatalog.discover()["wetransfer"].config.urls
+    assert pattern == ["https://*.wetransfer.com/*", "https://*.we.tl/*"]
     assert _matches_input_url("https://we.tl/", pattern) is True
     assert _matches_input_url("https://www.wetransfer.com/", pattern) is True
     assert _matches_input_url("https://news.ycombinator.com/", pattern) is False
@@ -3126,8 +3122,30 @@ def test_snapshot_input_url_patterns_recognize_alternate_provider_domains() -> N
     assert _matches_input_url("about:blank", pattern) is None
 
 
+def test_snapshot_urls_match_paths_and_protect_uncertain_navigation(tmp_path: Path) -> None:
+    patterns = ["https://*.bsky.app/profile/*/post/*"]
+    post = "https://bsky.app/profile/archive.org/post/3n5cjjzouyh23"
+    assert _matches_input_url(post, patterns) is True
+    assert _matches_input_url(post.replace("://", "://www."), patterns) is True
+    assert _matches_input_url("https://bsky.app/profile/bsky.app", patterns) is False
+    assert _matches_input_url("https://news.ycombinator.com/?next=" + post, patterns) is False
+    assert _matches_input_url("https://bsky.app./", ["https://bsky.app/*"]) is True
+    assert _matches_input_url("https://www.bsky.app/", ["https://bsky.app/*"]) is False
+    assert _matches_input_url("https://bsky.app:65536/", patterns) is None
+    requested = "https://news.ycombinator.com/"
+    marker = tmp_path / "chrome/navigation.json"
+    marker.parent.mkdir()
+    assert _read_input_urls(marker, requested, 0) is None
+    marker.write_text(json.dumps({"url": requested, "finalUrl": requested, "pageUrl": post}))
+    assert _read_input_urls(marker, requested, 0) == (requested, post)
+    marker.write_text(json.dumps({"url": requested, "finalUrl": requested, "pageUrl": {}}))
+    assert _read_input_urls(marker, requested, 0) is None
+    marker.write_text("{")
+    assert _read_input_urls(marker, requested, 0) is None
+
+
 @pytest.mark.parametrize("navigation", ["fresh", "overwritten", "unknown", "retained-output"])
-def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
+def test_snapshot_urls_require_new_navigation_and_no_prior_output(
     tmp_path: Path,
     httpserver: HTTPServer,
     capsys: pytest.CaptureFixture[str],
@@ -3135,12 +3153,12 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
 ) -> None:
     url = httpserver.url_for("/document")
     output_dir = tmp_path / "capture"
-    producer = tmp_path / "plugins" / "navigation"
+    producer = tmp_path / "plugins" / "chrome"
     consumer = tmp_path / "plugins" / "consumer"
     producer.mkdir(parents=True)
     consumer.mkdir()
     hook = "on_Snapshot__53_consume"
-    reason = "No matching input URL"
+    reason = "No matching consumer URL"
     nav = {"url": url, "finalUrl": url} if navigation != "unknown" else {"url": url}
     produce = producer / "on_Snapshot__09_navigate.py"
     produce.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath('navigation.json').write_text({json.dumps(nav)!r})\n")
@@ -3148,17 +3166,10 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
     (consumer / "config.json").write_text(
         json.dumps(
             {
-                "required_plugins": ["navigation"],
+                "required_plugins": ["chrome"],
                 "output_str_type": "text",
                 "properties": {"CONSUMER_ENABLED": {"type": "boolean", "default": True}},
-                "input_url_patterns": {
-                    hook: {
-                        "navigation_file": "navigation/navigation.json",
-                        "scheme": "https",
-                        "domain": "archivebox.io",
-                        "noresults": reason,
-                    },
-                },
+                "hooks": {"consume": {"urls": ["https://*.archivebox.io/*"]}},
             },
         ),
     )
@@ -3167,7 +3178,7 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
     consume.write_text(f"#!{sys.executable}\nprint({line!r})\n")
     consume.chmod(0o755)
     if navigation == "overwritten":
-        previous = output_dir / "navigation" / "navigation.json"
+        previous = output_dir / "chrome" / "navigation.json"
         previous.parent.mkdir(parents=True)
         previous.write_text("{}")
     retained = output_dir / "consumer" / "previous.txt"
@@ -3175,7 +3186,7 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
         retained.parent.mkdir(parents=True)
         retained.write_text("previous capture")
 
-    bus = create_bus(total_timeout=10.0, name=f"snapshot_input_url_patterns_{tmp_path.name}")
+    bus = create_bus(total_timeout=10.0, name=f"snapshot_urls_{tmp_path.name}")
     completed: list[SnapshotCompletedEvent] = []
     processes: list[ProcessEvent] = []
     bus.on(SnapshotCompletedEvent, lambda event: completed.append(event))
@@ -3190,7 +3201,7 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
         bus=bus,
     )
 
-    expected_hooks = ["navigation"] if navigation == "fresh" else ["navigation", "consumer"]
+    expected_hooks = ["chrome"] if navigation == "fresh" else ["chrome", "consumer"]
     assert [event.plugin_name for event in processes if event.hook_name.startswith("on_Snapshot")] == expected_hooks
     assert len(completed) == 1 and not completed[0].error
     (result,) = (event for event in results if event.plugin == "consumer")
@@ -3207,7 +3218,7 @@ def test_snapshot_input_url_patterns_require_new_navigation_and_no_prior_output(
     assert (result_record["hook_name"], result_record["status"], result_record["output_str"]) == (hook, expected_status, reason)
     assert [file["path"] for file in result_record["output_files"]] == [file.path for file in result.output_files]
     assert result_record in list(map(json.loads, capsys.readouterr().out.splitlines()))
-    assert json.loads((output_dir / "navigation" / "navigation.json").read_text()) == nav
+    assert json.loads((output_dir / "chrome" / "navigation.json").read_text()) == nav
     if navigation == "retained-output":
         assert retained.read_text() == "previous capture"
     else:
@@ -3246,7 +3257,6 @@ print("ready before the response body", flush=True)
 with urlopen(sys.argv[1].split("=", 1)[1]) as response:
     Path("document.txt").write_bytes(response.read())
 """,
-        hook_output_groups={produce: ["documents"]},
     )
     add_hook(
         "observer",
@@ -3269,7 +3279,7 @@ document = Path("../producer/document.txt").read_text()
 assert not Path("../observer/stopped").exists()
 Path("consumed.txt").write_text(document)
 """,
-        hook_wait_for_output_groups={consume: ["documents"]},
+        hooks={"consume": {"inputs": ["producer/document.txt", "late/**"]}},
     )
     add_hook(
         "late",
@@ -3278,7 +3288,6 @@ Path("consumed.txt").write_text(document)
 assert Path("../consumer/consumed.txt").is_file()
 Path("started-after-consumer").touch()
 """,
-        hook_output_groups={late: ["documents"]},
     )
 
     output = tmp_path / "run"

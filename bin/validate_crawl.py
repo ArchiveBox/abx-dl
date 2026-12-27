@@ -61,9 +61,15 @@ def validate_crawl_isolation(
         # A provider excluded before launch still owes a result. Only accept
         # its declared reason for a URL the scheduler can definitively rule out.
         plugin = plugins.get(owner[0]) if plugins else None
-        pattern = plugin.config.input_url_patterns.get(owner[1]) if plugin else None
+        hook = next((h for h in plugin.hooks if h.name == owner[1]), None) if plugin else None
+        pattern = plugin.urls_for(hook) if plugin and hook else None
         url = urls.get(record.get("snapshot_id"))
-        if pattern and isinstance(url, str) and record.get("output_str") == pattern.noresults and _matches_input_url(url, pattern) is False:
+        if (
+            pattern
+            and isinstance(url, str)
+            and record.get("output_str") == f"No matching {owner[0]} URL"
+            and _matches_input_url(url, pattern) is False
+        ):
             continue
         unexpected_skips.append((*owner, record.get("output_str")))
     if unexpected_skips:

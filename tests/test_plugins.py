@@ -309,7 +309,8 @@ def test_filter_plugins_uses_only_selected_fallback_for_disabled_dependency(tmp_
         shutil.copytree(plugins[name].path, destination)
         config_path = destination / "config.json"
         manifest = json.loads(config_path.read_text())
-        assert manifest["required_plugins"] == ["dom"]
+        assert "required_plugins" not in manifest
+        manifest["required_plugins"] = ["dom"]
         manifest["required_plugin_fallbacks"] = {"dom": "archivewebpage"}
         config_path.write_text(json.dumps(manifest))
     plugins = PluginCatalog.discover(extra_plugin_dirs=[tmp_path], runtime="archivebox")
@@ -332,7 +333,7 @@ def test_filter_plugins_uses_only_selected_fallback_for_disabled_dependency(tmp_
     for name in consumers:
         extractor = next(hook for plugin, hook in hooks if plugin.name == name)
         assert stop.order < extractor.order
-        assert with_wacz[name].config.wait_for_background_cleanup
+        assert with_wacz[name].config.hooks[extractor.action].run == "all"
 
     enabled = PluginConfigResolver(plugins).enabled_plugin_names_from_flat({"DOM_ENABLED": False})
     assert "dom" not in enabled
@@ -387,3 +388,21 @@ def test_required_binary_requests_keep_managed_aliases_version_resolvable(tmp_pa
 
     assert request_name(projected) == "node"
     assert request_name(external) == str(external)
+
+
+def test_snapshot_hook_id_and_url_scopes():
+    catalog = PluginCatalog.discover(runtime="archivebox")
+    chrome = catalog["chrome"]
+    navigate = next(hook for hook in chrome.filter_hooks("Snapshot") if "navigate" in hook.name)
+    assert navigate.id == "chrome/Snapshot/navigate"
+    assert not chrome.urls_for(navigate)
+    bluesky = catalog["bluesky"]
+    (post,) = bluesky.filter_hooks("Snapshot")
+    assert post.id == "bluesky/Snapshot/bluesky"
+    assert bluesky.urls_for(post) == ["https://*.bsky.app/*"]
+    # Per-action configuration overrides the default without affecting siblings.
+    chrome.config = type(chrome.config).model_validate(
+        {"urls": bluesky.config.urls, "hooks": {"navigate": {"urls": ["https://*.archivebox.io/*"]}}},
+    )
+    assert chrome.urls_for(navigate) == ["https://*.archivebox.io/*"]
+    assert all(chrome.urls_for(hook) == bluesky.config.urls for hook in chrome.filter_hooks("Snapshot") if hook != navigate)
