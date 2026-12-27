@@ -122,7 +122,7 @@ _READY_READ_SIZE = 64 * 1024
 
 def process_ready_record(line: bytes | str) -> dict[str, Any] | None:
     """Recognize a small Process ready record, never infer readiness from progress."""
-    if len(line) > _READY_RECORD_LIMIT or not line.lstrip().startswith(b"{" if isinstance(line, bytes) else "{"):
+    if len(line) > _READY_RECORD_LIMIT or line.lstrip()[:1] not in (b"{", "{"):
         return None
     try:
         record = json.loads(line)
