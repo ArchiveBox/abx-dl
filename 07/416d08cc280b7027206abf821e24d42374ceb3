@@ -1,0 +1,29 @@
+AGENTS.md
+  s_5322c8a721b9a7::t_09d5e013b45aba 3
+Dockerfile
+  s_5322c8a721b9a7::t_92627c9b3163a7 3-5,130,275,287
+README.md
+  s_5322c8a721b9a7::t_711cf52e84dd97 292
+abx_dl/catalog.py
+  s_5322c8a721b9a7::t_4dc7c93d93cb79 6
+abx_dl/cli.py
+  s_5322c8a721b9a7::t_0db07bfddc396d 871
+skills/abx-dl/SKILL.md
+  s_5322c8a721b9a7::t_beee2415b9fa28 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "07416d08cc280b7027206abf821e24d42374ceb3",
+  "prompts": {},
+  "sessions": {
+    "s_5322c8a721b9a7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b4b2-f7a1-7e02-b74c-0356f28aa81f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
