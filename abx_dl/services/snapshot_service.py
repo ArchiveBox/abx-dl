@@ -107,7 +107,7 @@ def _read_input_urls(source: Path, requested_url: str, exit_code: int) -> tuple[
         return None
     initial_url = nav.get("url")
     observed = [nav[key] for key in ("finalUrl", "pageUrl") if nav.get(key) is not None]
-    if not observed or not all(isinstance(url, str) and url for url in (initial_url, *observed)):
+    if not isinstance(initial_url, str) or not initial_url or not observed or not all(isinstance(url, str) and url for url in observed):
         return None
     # A failed request can leave the new tab on its empty document. It
     # cannot match an HTTP provider, so only the source URLs matter.
