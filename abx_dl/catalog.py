@@ -52,7 +52,6 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
         return None
 
     plugin_dir = Path(entry.path)
-    plugin = Plugin(name=plugin_dir.name, path=plugin_dir)
     config_file = plugin_dir / "config.json"
     # Opening the manifest already checks existence. Missing manifests remain
     # supported for hook-only plugins without a separate stat for every plugin.
@@ -60,11 +59,16 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
         config_text = config_file.read_text()
     except FileNotFoundError:
         config_text = None
-    if config_text is not None:
-        plugin.manifest = {**plugin_utils.CONFIG_SCHEMA_DEFAULTS, **json.loads(config_text)}
-        plugin.config = PluginConfig.model_validate(plugin.manifest)
-        if not _plugin_runtime_enabled(plugin.config, runtime=runtime):
-            return None
+    manifest = {**plugin_utils.CONFIG_SCHEMA_DEFAULTS, **json.loads(config_text)} if config_text is not None else {}
+    # Hook paths and stored result directories use the same ID. A conflicting
+    # declaration could otherwise override a different plugin in the catalog.
+    name = manifest.get("name", plugin_dir.name)
+    if name != plugin_dir.name:
+        raise ValueError(f"{plugin_dir}: config.json name {name!r} must match the plugin directory")
+    config = PluginConfig.model_validate(manifest)
+    if not _plugin_runtime_enabled(config, runtime=runtime):
+        return None
+    plugin = Plugin(name=name, path=plugin_dir, manifest=manifest, config=config)
 
     # Directory entries already carry ordinary file types. Keep that metadata
     # instead of discarding it in Path.glob and stat'ing every hook again in

@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from abx_dl.catalog import PluginCatalog, PluginConfigResolver
 from abx_dl.config import get_initial_env, get_required_binary_requests
 from abx_dl.models import parse_hook_filename
@@ -55,6 +57,19 @@ def test_runtime_catalogs_include_disabled_plugins_and_separate_server_tools() -
     assert {"opendataloader", "opentimestamps", "tlsnotary", "claudechrome", "claudecode", "opencode"} <= set(abx_dl)
     assert "search_backend_sonic" not in abx_dl
     assert set(abx_dl) | {"search_backend_sonic"} <= set(archivebox)
+
+
+def test_plugin_name_must_match_its_directory(tmp_path: Path) -> None:
+    # A renamed plugin directory would route the hooks to a different output path.
+    dom = PluginCatalog.discover()["dom"]
+    renamed = tmp_path / "renamed"
+    renamed.mkdir()
+    # Older plugin packages only declared their name through the directory.
+    config = json.loads((dom.path / "config.json").read_text())
+    config["name"] = dom.name
+    (renamed / "config.json").write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="renamed.*dom"):
+        PluginCatalog.discover(tmp_path)
 
 
 def test_parse_hook_filename_marks_bg_hooks() -> None:

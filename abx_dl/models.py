@@ -145,6 +145,7 @@ class HookConfig(BaseModel):
 class PluginConfig(BaseModel):
     """Plugin config definition loaded from plugins/<pluginname>/config.json"""
 
+    name: str = ""
     title: str = ""
     description: str = ""
     x_runtimes: list[str] = Field(default_factory=list, alias="x-runtimes")
