@@ -276,6 +276,23 @@ def test_plugin_env_keeps_chrome_sandbox_enabled_by_default(tmp_path: Path) -> N
     assert env["CHROME_SANDBOX"] == "true"
 
 
+def test_chrome_sandbox_in_docker(tmp_path: Path) -> None:
+    env = {**os.environ, "IN_DOCKER": "true", "CONFIG_DIR": str(tmp_path)}
+    env.pop("CHROME_SANDBOX", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from abx_dl.config import GlobalConfig; print(GlobalConfig().CHROME_SANDBOX, GlobalConfig(CHROME_SANDBOX=True).CHROME_SANDBOX)",
+        ],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.strip() == "false true"
+
+
 def test_plugin_env_strips_uv_recursion_depth_from_env_and_overrides(tmp_path: Path) -> None:
     os.environ["UV_RUN_RECURSION_DEPTH"] = "1"
     try:

@@ -72,7 +72,11 @@ class GlobalConfig(BaseSettings):
     CRAWL_DIR: Path | None = None
     SNAP_DIR: Path | None = None
     TMP_DIR: Path | None = None
-    CHROME_SANDBOX: str = "true"
+    # This value is exported to hooks, so a static default would mask the
+    # Chrome plugin's Docker default even when the user supplied no setting.
+    CHROME_SANDBOX: str = Field(
+        default_factory=lambda: "false" if os.environ.get("IN_DOCKER", "").strip().lower() in ("1", "true", "yes", "on") else "true",
+    )
 
     model_config = SettingsConfigDict(
         env_prefix="",
