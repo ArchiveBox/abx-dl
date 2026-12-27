@@ -271,6 +271,9 @@ def test_plugin_env_exports_abxpkg_runtime_after_real_install_phase(tmp_path: Pa
 
 
 def test_plugin_env_keeps_chrome_sandbox_enabled_by_default(tmp_path: Path) -> None:
+    # Exercise the host default independently of the CI container policy.
+    os.environ.pop("CHROME_SANDBOX", None)
+    os.environ.pop("IN_DOCKER", None)
     env = assemble_env(run_output_dir=tmp_path)
 
     assert env["CHROME_SANDBOX"] == "true"

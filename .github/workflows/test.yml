@@ -203,6 +203,19 @@ jobs:
             ln -sT "$UV_PROJECT_ENVIRONMENT" .venv
           fi
 
+      - &chrome-sandbox
+        name: Configure Chromium sandbox for Linux tests
+        if: runner.os == 'Linux'
+        run: |
+          # NAS workers run inside containers. On Ubuntu VMs, Chrome is
+          # installed by root and looks beside the browser for its helper.
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
+            echo 'CHROME_SANDBOX=false' >> "$GITHUB_ENV"
+          else
+            browser=$(readlink -f "$(command -v chromium)")
+            sudo install -o root -g root -m 4755 "${browser%/*}/chrome_sandbox" "${browser%/*}/chrome-sandbox"
+          fi
+
       - name: Install real search backend dependency
         if: contains(matrix.files, 'tests/test_search_command_lifecycle.py')
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install search_backend_ripgrep
@@ -308,6 +321,8 @@ jobs:
 
       - name: Install Python dependencies
         run: '"${UV_BINARY}" sync --no-cache --locked --dev --no-sources'
+
+      - *chrome-sandbox
 
       - name: Locate installed ArchiveBox plugins
         run: |
