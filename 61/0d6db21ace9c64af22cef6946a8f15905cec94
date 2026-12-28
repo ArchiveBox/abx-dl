@@ -1,0 +1,22 @@
+AGENTS.md
+  s_959e1ef5f51cc4::t_18a14d1cb42859 14
+  s_959e1ef5f51cc4::t_c9a846636f72ec 7,9-13,15-26,65
+skills/abx-dl/SKILL.md
+  s_959e1ef5f51cc4::t_5766f14429dbf6 14-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "610d6db21ace9c64af22cef6946a8f15905cec94",
+  "prompts": {},
+  "sessions": {
+    "s_959e1ef5f51cc4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bdf9-10dd-75a2-b8e1-14608a9cfb11",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
