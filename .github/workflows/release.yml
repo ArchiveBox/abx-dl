@@ -13,6 +13,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Use a separate key pair to identify AWS activity from this repository.
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID_ABX_DL }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY_ABX_DL }}
   DOCKERHUB_IMAGE: archivebox/abx-dl
   GHCR_IMAGE: ghcr.io/archivebox/abx-dl
   RELEASE_BRANCH: main
@@ -335,4 +338,6 @@ jobs:
       upstream_artifact_name: python-dist-${{ github.event.workflow_run.head_sha }}
       upstream_run_id: ${{ needs.candidate.outputs.artifact_run_id }}
     secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID_ABX_DL }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY_ABX_DL }}
       release_token: ${{ secrets.RELEASE_GH_TOKEN }}
