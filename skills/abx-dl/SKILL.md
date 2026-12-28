@@ -11,13 +11,10 @@ description: Use this when working on the abx-dl CLI, plugin hooks, configuratio
 
 ## Shared Rules
 
-- Keep this repo on branch `main`.
-- Use `uv` and `uv run` for Python commands.
-- Do not use system `python`, direct `.venv/bin/python`, or `pip` commands.
-- Use real CLI commands, real hooks, real installs, real subprocesses, real files, and real URLs or `pytest-httpserver`.
-- Do not mock, monkeypatch, fake, simulate, skip, xfail, or weaken tests.
-- Verify `index.jsonl`, hook statuses, output files, config, and filesystem side effects.
-- Read `README.md` for CLI commands, configuration, plugin hooks, and release instructions.
+Before starting, read and follow the full `AGENTS.md` in this repo’s root.
+For the plugin contract, read the [ArchiveBox Plugin Specification](https://archivebox.io/reference/archivebox-plugin-specification/).
+
+For related work, see [abx-plugins](https://github.com/ArchiveBox/abx-plugins/blob/main/skills/abx-plugins/SKILL.md) for hooks, [abxpkg](https://github.com/ArchiveBox/abxpkg/blob/main/skills/abxpkg/SKILL.md) for binaries, [abxbus](https://github.com/ArchiveBox/abxbus/blob/main/skills/abxbus/SKILL.md) for events and [archivebox](https://github.com/ArchiveBox/ArchiveBox/blob/dev/skills/archivebox/SKILL.md) for collections.
 
 ## Development Setup
 
