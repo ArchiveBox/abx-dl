@@ -2,6 +2,8 @@
 
 `abx-dl` is the standalone CLI that runs ArchiveBox plugin hooks without a full ArchiveBox collection. Keep this repo on `main`.
 
+See the [abx-dl skill](https://github.com/ArchiveBox/abx-dl/blob/main/skills/abx-dl/SKILL.md) for standalone captures. For collection work, see the [ArchiveBox skill](https://github.com/ArchiveBox/ArchiveBox/blob/dev/skills/archivebox/SKILL.md), [MCP setup](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/mcp/README.md#usage) and [ArchiveBox Agent](https://archivebox.io/agent/#tools).
+
 ## Shared Standards
 
 - Use the single canonical checkout. Never create extra worktrees or duplicate clones. Before editing, read this guide and any local workspace guide, check the branch and inspect local changes.
@@ -15,8 +17,8 @@
 - Start behavior fixes with a failing test when a test is requested or practical. Do not weaken tests or assertions, skip tests, xfail tests, or accept flaky behavior.
 - For tests and verification, use real CLI commands, hooks, installs, subprocesses, DB/config rows where present, files, URLs or `pytest-httpserver`, and existing fixtures. Never bypass user-facing flows. Never use mocks, monkeypatches, fakes or simulations, including for handlers, binaries, hooks or buses.
 - Assert the actual exit codes, returned values, event records, `index.jsonl`, hook statuses, config, filesystem contents, field values, output files, and side effects.
-- Verify the full workflow through the same UI or CLI a user would use, with live sites and real data. Never use placeholders such as example.com, invented people or contrived examples. Never piece together a substitute from separate commands, browser sessions, hooks or saved outputs. Diagnose failures and rerun the workflow. Report blocked workflows as unverified.
-- **Run all snapshot plugins for every archiving demo, capture verification and plugin change.** Archive multiple randomly chosen live URLs from Hacker News, even for changes to one plugin or none. Wait for completion, inspect saved outputs, report failures and skips, and use that run for all results, screenshots and demos. Never piece together a substitute from separate commands, browser sessions, hooks or saved outputs.
+- Verify the full workflow through the same UI or CLI a user would use, with live sites and real data. Never use placeholder URLs, invented people or contrived examples. Never piece together a substitute from separate commands, browser sessions, hooks or saved outputs. Diagnose failures and rerun the workflow. Report blocked workflows as unverified.
+- **Run all snapshot plugins for every archiving demo, capture verification and plugin change.** Archive multiple randomly chosen live URLs from Hacker News, even for changes to one plugin or none. Wait for completion, inspect saved outputs, report failures and skips, and use that run for all results, screenshots and demos.
 - **Screenshots are mandatory for every change without exception**, including backend, CLI, tests, configuration, documentation and rules. Before pushing any batch, opening a PR or reporting completion, show the user inspected screenshots of the change working. If taking a screenshot fails, troubleshoot and retry until you get it. Switch tools if needed. Never substitute other evidence.
 - **Capture the running app, browser, device or terminal directly.** Show the actual UI for UI changes. Never fabricate or reconstruct screenshots, even from real output. No `termshot`, generated images, mockups, composites or scripts that recreate a display.
 - **For logs, take a screenshot of the real terminal window showing verbatim application output.** Trigger the changed application through its normal UI, CLI or public API with real data. Show only logs it naturally emits while receiving and handling the action. Never retype, reformat, splice, simulate or add output.
@@ -53,30 +55,32 @@ grep -q 'on_Snapshot__35_wget' <<<"$plugin_info"
 ## Basic Usage
 
 ```text
-uv run abx-dl dl --plugins=title,wget,screenshot,pdf 'https://example.com'
-uv run abx-dl dl --output=html,json,txt,pdf,image 'https://example.com'
-uv run abx-dl install wget ytdlp chrome
+uv run abx-dl dl --help
+uv run abx-dl install --help
 uv run abx-dl config
 uv run abx-dl config --get TIMEOUT
 ```
 
 ## Verification
 
-Use this command to test plugin selection. Follow the all-plugin rule above for capture verification and demos.
+Choose multiple live links at random from [Hacker News](https://news.ycombinator.com/). Replace both URLs below. Run each capture in a separate output directory and inspect its `index.jsonl` and saved files.
 
 ```bash
 set -Eeuo pipefail
-project_dir="$PWD"
-tmpdir="$(mktemp -d)"
-cd "$tmpdir"
-uv run --project "$project_dir" abx-dl dl --plugins=chrome,consolelog,headers,wget 'https://example.com'
-test -s index.jsonl
+for url in 'https://hforsten.com/simulating-audio-effects-with-spice.html' 'https://alexandershov.github.io/playing-chess-with-astra-and-fable/'; do
+    output_dir="$(mktemp -d)"
+    uv run abx-dl dl --dir "$output_dir" "$url"
+    test -s "$output_dir/index.jsonl"
+    grep -q '"plugin": "wget".*"status": "succeeded"' "$output_dir/index.jsonl"
+    grep -riq '<title' "$output_dir/wget"
+    test -s "$output_dir/hashes/hashes.json"
+done
 ```
 
 CI runs the repository tests. The `All plugins` job checks `ArchiveResult` records
 for enabled Snapshot hooks. The `Prek` job runs `prek run --all-files`.
 Background hook scheduling is based only on `bg` vs `fg`; filename words like
-`daemon` and `finite` are human hints only. Background hooks advance the
-scheduler on their first stdout line or successful completion; that first stdout
-line must mean the hook is ready for the next hook to launch, and non-ready
-diagnostics belong on stderr.
+`daemon` and `finite` are human hints only.
+A background hook signals readiness by flushing a newline-terminated
+`{"type":"Process","status":"ready"}` record to stdout. A successful or skipped
+exit also releases the wait. Send diagnostics to stderr.
