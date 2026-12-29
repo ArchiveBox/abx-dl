@@ -797,7 +797,13 @@ class ProcessService(BaseService):
             return False
         try:
             process = psutil.Process(started.pid)
-            return _kill_owned_hook_tree(started, process, process.children(recursive=True)) is True
+            try:
+                children = process.children(recursive=True)
+            except (PermissionError, psutil.AccessDenied):
+                # macOS may deny system-wide process enumeration while still
+                # allowing the owner to stop its verified hook process group.
+                children = []
+            return _kill_owned_hook_tree(started, process, children) is True
         except psutil.NoSuchProcess:
             return False
 
