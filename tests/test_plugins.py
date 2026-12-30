@@ -199,10 +199,13 @@ def test_plugin_catalog_rejects_command_paths_outside_plugin(tmp_path: Path) -> 
 def test_plugin_catalog_extra_dirs_override_packaged_plugins(tmp_path: Path) -> None:
     plugin_dir = tmp_path / "wget"
     plugin_dir.mkdir()
-    (plugin_dir / "config.json").write_text('{"title":"Custom Wget","properties":{}}')
-
+    packaged = PluginCatalog.discover()["wget"]
     catalog = PluginCatalog.discover(extra_plugin_dirs=[tmp_path])
+    assert catalog["wget"].path == packaged.path
+    assert catalog["wget"].manifest == packaged.manifest
 
+    (plugin_dir / "config.json").write_text('{"title":"Custom Wget","properties":{}}')
+    catalog = PluginCatalog.discover(extra_plugin_dirs=[tmp_path])
     assert catalog["wget"].path == plugin_dir
     assert catalog["wget"].manifest["title"] == "Custom Wget"
 

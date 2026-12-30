@@ -74,8 +74,12 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
     # instead of discarding it in Path.glob and stat'ing every hook again in
     # each CLI/server process. is_file still follows symlinks, and access still
     # checks execute permission before a hook enters the catalog.
+    # Removed bind mounts can leave empty directories that shadow packaged
+    # plugins. Count any entry so manifest-free plugins still override them.
+    has_entries = False
     with os.scandir(plugin_dir) as entries:
         for entry in entries:
+            has_entries = True
             if entry.name == "commands" and entry.is_dir():
                 with os.scandir(entry.path) as commands:
                     for command in commands:
@@ -103,7 +107,7 @@ def _load_plugin(entry: os.DirEntry[str], *, runtime: str | None = None) -> Plug
                     is_background=is_background,
                 ),
             )
-    return plugin
+    return plugin if has_entries else None
 
 
 def order_hooks(hooks: Iterable[tuple[Plugin, Hook]]) -> list[tuple[Plugin, Hook]]:
