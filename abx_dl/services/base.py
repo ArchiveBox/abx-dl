@@ -47,6 +47,15 @@ class BaseService:
 _last_running_event: WeakKeyDictionary[EventBus, str] = WeakKeyDictionary()
 
 
+async def run_event_now(event: BaseEvent, timeout: float | None = None) -> BaseEvent:
+    # A phase can already be running on the bus. Join it before reading
+    # results because abxbus stores handler failures on the event.
+    await event.now(timeout=timeout)
+    await event.wait(timeout=timeout)
+    await event.event_results_list()
+    return event
+
+
 async def wait_for_crawl_resume(bus: EventBus) -> bool:
     """Gate scheduling on outer-runner intent; return True for whole-crawl abort.
 
