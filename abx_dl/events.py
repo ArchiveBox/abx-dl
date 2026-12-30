@@ -77,6 +77,9 @@ class InstallEvent(BaseEvent):
     url: str
     snapshot_id: str
     output_dir: str
+    # None installs all configured plugins. A split crawl can have an
+    # explicitly empty second phase after its producers are ready.
+    install_plugins: list[str] | None = None
     event_timeout: float | None = 300.0
 
 

@@ -3,11 +3,13 @@ import importlib.metadata
 import json
 from pathlib import Path
 
+import pytest
+
 from abx_dl.config import get_initial_env, get_required_binary_requests
 from abx_dl.events import InstallEvent, MachineEvent
 from abx_dl.catalog import PluginCatalog
 from abx_dl.models import Plugin, PluginConfig, RequiredBinary, Snapshot
-from abx_dl.orchestrator import compute_install_phase_timeout, create_bus
+from abx_dl.orchestrator import compute_install_phase_timeout, create_bus, run_install_event
 from abx_dl.services.binary_service import PluginBinariesService, PluginBinaryEnvService
 from abxpkg.binary_service import BinaryEvent, BinaryRequestEvent, BinaryService
 
@@ -29,7 +31,8 @@ def test_install_phase_timeout_uses_largest_sequential_binary_lane_budget() -> N
     )
 
 
-def test_install_event_resolves_plugin_binaries_through_abxpkg(tmp_path: Path) -> None:
+@pytest.mark.parametrize("split", [False, True])
+def test_install_event_resolves_plugin_binaries_through_abxpkg(tmp_path: Path, split: bool) -> None:
     plugins = PluginCatalog.discover()
     selected = {name: plugins[name] for name in ("git", "wget")}
     snapshot = Snapshot(url="")
@@ -73,13 +76,14 @@ def test_install_event_resolves_plugin_binaries_through_abxpkg(tmp_path: Path) -
                 config_type="user",
             ),
         ).now()
-        await bus.emit(
-            InstallEvent(
-                url="",
-                snapshot_id=snapshot.id,
-                output_dir=str(run_dir),
-            ),
-        ).now()
+        # Both batches use the same service. An empty phase between them
+        # must not repeat the first batch or install the second one early.
+        phases = [list(selected)[:1], [], list(selected)[1:]] if split else [None]
+        for names in phases:
+            offset = len(request_events)
+            await run_install_event(bus, snapshot, run_dir, 60.0, install_plugins=names)
+            requested = [event.extra_context["plugin_name"] for event in request_events[offset:]]
+            assert requested == (list(selected) if names is None else names)
         await bus.wait_until_idle()
 
     asyncio.run(run())
