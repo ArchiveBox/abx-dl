@@ -14,7 +14,6 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import BinaryIO, ClassVar, Literal, TextIO
@@ -506,7 +505,6 @@ class ProcessService(BaseService):
         ProcessKillEvent,
     ]
 
-    shared_file: Callable[[dict[str, str], Path], bool] | None = None
     # Embedders can consume bulk records from disk. This only selects live
     # events: the process log and ProcessCompletedEvent retain every line.
     stdout_filter: Callable[[str], bool] | None = None
@@ -1271,7 +1269,6 @@ class ProcessService(BaseService):
                     plugin_output_dir,
                     file_paths=new_paths,
                     containment_root=plugin_output_dir.parent,
-                    shared_file=partial(self.shared_file, event.env) if self.shared_file else None,
                 )
                 stdout_state.elapsed("scan", scanning, time.monotonic())
                 return stdout, stderr, new_files

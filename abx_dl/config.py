@@ -268,7 +268,6 @@ def _load_plugin_config_model(
         "PERSONAS_DIR",
         "ACTIVE_PERSONA",
         "EXTRA_CONTEXT",
-        "CACHE_CANDIDATES",
     }
     for key, value in explicit_user_config.items():
         if key in runtime_keys:
