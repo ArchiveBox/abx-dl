@@ -431,13 +431,13 @@ def test_cli_abort_stops_long_running_background_hook(tmp_path: Path) -> None:
         pid = active_hook()
         assert pid is not None
         read_until(lambda: "running pid=" in re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output.decode(errors="replace")))
-        # The abort must preserve real background stderr. A PID alone does
-        # not establish that forumdl has started its first request yet.
-        read_until(lambda: any("INFO:root:GET" in log.read_text() for log in runtime_dir.glob("on_Snapshot__33_forumdl.*.stderr.log")))
         assert active_hook() == pid
         process.send_signal(signal.SIGINT)
         read_until(lambda: b"Choice [skip]:" in output)
         read_until(lambda: not termios.tcgetattr(slave)[3] & termios.ICANON)
+        # Wait at the prompt so a slow first forumdl request cannot let the
+        # foreground scroll finish before Ctrl+C. Abort must preserve the request log.
+        read_until(lambda: any("INFO:root:GET" in log.read_text() for log in runtime_dir.glob("on_Snapshot__33_forumdl.*.stderr.log")))
         children = psutil.Process(process.pid).children(recursive=True)
         assert any("forumdl" in " ".join(child.cmdline()) for child in children)
         abort_offset = len(output)
