@@ -33,8 +33,8 @@ def _isolation_records(*, ublock_reason: str = "CHROME_ISOLATION=crawl"):
             "hook_name": "on_CrawlSetup__90_chrome_launch.daemon.bg",
             "status": "succeeded",
             "exit_code": 0,
-            "stdout": '{"succeeded":true,"skipped":false}\n',
-            "stderr": "",
+            "stdout": '{"type":"Process","status":"ready","output_str":"[+] chromium session started"}\n',
+            "stderr": "chromium exited successfully\n",
         },
         {
             "type": "Process",
@@ -42,8 +42,8 @@ def _isolation_records(*, ublock_reason: str = "CHROME_ISOLATION=crawl"):
             "hook_name": "on_CrawlSetup__91_chrome_wait",
             "status": "succeeded",
             "exit_code": 0,
-            "stdout": "chrome ready pid=123",
-            "stderr": "",
+            "stdout": "",
+            "stderr": "chromium ready pid=6500 cdp=ws://127.0.0.1:36773\n",
         },
         {
             "type": "Process",
