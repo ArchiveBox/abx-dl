@@ -86,6 +86,13 @@ jobs:
       - name: Install Python dependencies
         run: '"${UV_BINARY}" sync --no-cache --locked --dev --no-sources'
 
+      - name: Configure Chromium sandbox for documentation examples
+        run: |
+          # Like the hosted Linux tests, these examples launch the runner's
+          # root-owned Chromium. It looks beside its executable for the helper.
+          browser=$(readlink -f "$(command -v chromium)")
+          sudo install -o root -g root -m 4755 "${browser%/*}/chrome_sandbox" "${browser%/*}/chrome-sandbox"
+
       - name: Run documentation code blocks
         env:
           ABXPKG_LIB_DIR: ${{ runner.temp }}/runtime-abx-lib
