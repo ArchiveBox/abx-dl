@@ -187,7 +187,12 @@ async def publish_config_events(
 
 
 async def run_install_event(
-    bus: EventBus, snapshot: Snapshot, output_dir: Path, timeout: float, *, install_plugins: list[str] | None = None
+    bus: EventBus,
+    snapshot: Snapshot,
+    output_dir: Path,
+    timeout: float,
+    *,
+    install_plugins: list[str] | None = None,
 ) -> None:
     event = bus.emit(
         InstallEvent(
