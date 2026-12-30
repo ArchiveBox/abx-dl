@@ -781,6 +781,29 @@ class ProcessService(BaseService):
     def interrupt_in_progress(self) -> bool:
         return self._interrupt_task is not None and not self._interrupt_task.done()
 
+    async def pause_snapshot_hooks(self, snapshot: SnapshotEvent) -> None:
+        # Block new hooks and interrupt only this attempt's foreground work.
+        # Normal cleanup then flushes recorders before releasing shared resources.
+        snapshot._force_stop_signal.set()
+        running = await self.bus.filter(
+            ProcessStartedEvent,
+            child_of=snapshot,
+            past=True,
+            future=False,
+            where=lambda event: not event.is_background and event.subprocess.returncode is None,
+        )
+        kills = [
+            ProcessKillEvent(
+                event_parent_id=started.event_id,
+                plugin_name=started.plugin_name,
+                hook_name=started.hook_name,
+                pid=started.pid,
+                grace_period=min(started.timeout, GRACEFUL_SHUTDOWN_TIMEOUT),
+            )
+            for started in running
+        ]
+        await asyncio.gather(*(self.bus.emit(event).now() for event in kills))
+
     def force_stop_snapshot(self, snapshot: SnapshotEvent) -> None:
         """Stop the process groups owned by this attempt, not its crawl or siblings."""
         snapshot._force_stop_signal.set()

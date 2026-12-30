@@ -23,10 +23,11 @@ from abx_plugins.plugins.base.utils import matches_url
 from ..catalog import PluginCatalog, order_hooks
 from pydantic import ValidationError
 
-from ..config import RuntimeConfig, get_plugin_env
+from ..config import GlobalConfig, RuntimeConfig, get_plugin_env
 from ..events import (
     ArchiveResultEvent,
     CrawlAbortEvent,
+    CrawlStartEvent,
     ProcessEvent,
     ProcessCompletedEvent,
     ProcessKillEvent,
@@ -213,6 +214,7 @@ class SnapshotService(BaseService):
         abort_requested: Callable[[], bool | Awaitable[bool]] | None = None,
         selected_hooks_by_plugin: dict[str, set[str] | None] | None = None,
         emit_jsonl: bool = False,
+        subscribe: bool = True,
     ):
         self.url = url
         self.snapshot = snapshot
@@ -271,14 +273,19 @@ class SnapshotService(BaseService):
         self._completed_snapshot_event_ids: set[str] = set()
         self._execution_interrupted = False
         super().__init__(bus)
-        self._handler_registrations = [
-            (ArchiveResultEvent, self.bus.on(ArchiveResultEvent, self.on_ArchiveResultEvent)),
-            (ProcessCompletedEvent, self.bus.on(ProcessCompletedEvent, self.on_ProcessCompletedEvent)),
-            (CrawlAbortEvent, self.bus.on(CrawlAbortEvent, self.on_CrawlAbortEvent)),
-            (ProcessStdoutEvent, self.bus.on(ProcessStdoutEvent, self.on_ProcessStdoutEvent)),
-            (SnapshotEvent, self.bus.on(SnapshotEvent, self.on_SnapshotEvent)),
-            (SnapshotCleanupEvent, self.bus.on(SnapshotCleanupEvent, self.on_SnapshotCleanupEvent)),
-        ]
+        self.completion: SnapshotCompletedEvent | None = None
+        self._handler_registrations = (
+            [
+                (ArchiveResultEvent, self.bus.on(ArchiveResultEvent, self.on_ArchiveResultEvent)),
+                (ProcessCompletedEvent, self.bus.on(ProcessCompletedEvent, self.on_ProcessCompletedEvent)),
+                (CrawlAbortEvent, self.bus.on(CrawlAbortEvent, self.on_CrawlAbortEvent)),
+                (ProcessStdoutEvent, self.bus.on(ProcessStdoutEvent, self.on_ProcessStdoutEvent)),
+                (SnapshotEvent, self.bus.on(SnapshotEvent, self.on_SnapshotEvent)),
+                (SnapshotCleanupEvent, self.bus.on(SnapshotCleanupEvent, self.on_SnapshotCleanupEvent)),
+            ]
+            if subscribe
+            else []
+        )
 
     def close(self) -> None:
         for event_pattern, handler in reversed(self._handler_registrations):
@@ -902,6 +909,7 @@ class SnapshotService(BaseService):
             output_dir=str(self.output_dir),
         )
         if completed_event is not None:
+            self.completion = completed_event
             return
         url = self.url
         snapshot_id = self.snapshot.id
@@ -1025,20 +1033,18 @@ class SnapshotService(BaseService):
         # Completion describes a settled attempt, not successful extraction.
         # Publish its actual failure after all recorders stop, so consumers can
         # terminalize that attempt while independent queued work continues.
-        await run_event_now(
-            event.emit(
-                SnapshotCompletedEvent(
-                    url=url,
-                    snapshot_id=snapshot_id,
-                    output_dir=output_dir,
-                    error=error,
-                    event_timeout=self.snapshot_cleanup_phase_timeout,
-                    event_handler_timeout=self.snapshot_cleanup_phase_timeout,
-                    event_handler_slow_timeout=slow_warning_timeout(self.snapshot_cleanup_phase_timeout),
-                ),
+        self.completion = event.emit(
+            SnapshotCompletedEvent(
+                url=url,
+                snapshot_id=snapshot_id,
+                output_dir=output_dir,
+                error=error,
+                event_timeout=self.snapshot_cleanup_phase_timeout,
+                event_handler_timeout=self.snapshot_cleanup_phase_timeout,
+                event_handler_slow_timeout=slow_warning_timeout(self.snapshot_cleanup_phase_timeout),
             ),
-            self.snapshot_cleanup_phase_timeout,
         )
+        await run_event_now(self.completion, self.snapshot_cleanup_phase_timeout)
 
     async def on_SnapshotCleanupEvent(self, event: SnapshotCleanupEvent) -> None:
         """SIGTERM all background snapshot hooks so they can flush and exit.
@@ -1261,3 +1267,159 @@ class SnapshotService(BaseService):
         self._abort_signal.set()
         self.abort_error = self.abort_error or event.error
         self._execution_interrupted = self._execution_interrupted or (not event.user_initiated and not event.error)
+
+
+class SnapshotServices(BaseService):
+    """Run independent snapshots concurrently on one crawl bus."""
+
+    def __init__(
+        self,
+        bus: EventBus,
+        *,
+        cleanup: Callable[[SnapshotCleanupEvent], Awaitable[None]] | None = None,
+        output: Callable[[str, ArchiveResultEvent | ProcessCompletedEvent], Awaitable[None]] | None = None,
+        interrupted: Callable[[], bool] | None = None,
+        retryable: Callable[[BaseException | None], bool] | None = None,
+    ):
+        super().__init__(bus)
+        self.active: dict[str, SnapshotService] = {}
+        self.events: dict[str, SnapshotEvent] = {}
+        self._by_dir: dict[Path, SnapshotService] = {}
+        self._prepare: dict[str, Callable[[SnapshotService], Awaitable[None]]] = {}
+        self.cleanup = cleanup
+        self.output = output
+        self.interrupted = interrupted
+        self.retryable = retryable
+        self._listening = False
+
+    def _listen(self) -> None:
+        # Register once, after startup consumers. Preparation must be a separate
+        # serial handler so its error reaches normal cleanup and completion.
+        self.bus.on(SnapshotEvent, self.prepare)
+        self.bus.on(SnapshotEvent, self.start)
+        self.bus.on(SnapshotCleanupEvent, self.finish)
+        self.bus.on(ArchiveResultEvent, self.result)
+        self.bus.on(ProcessCompletedEvent, self.completed)
+        self.bus.on(ProcessStdoutEvent, self.stdout)
+        self.bus.on(CrawlAbortEvent, self.abort)
+        if self.cleanup:
+            self.bus.on(SnapshotCleanupEvent, self.cleanup)
+        self._listening = True
+
+    async def prepare(self, event: SnapshotEvent) -> None:
+        if prepare := self._prepare.get(event.snapshot_id):
+            await prepare(self.active[event.snapshot_id])
+
+    async def start(self, event: SnapshotEvent) -> None:
+        # A transient failure before execution leaves the attempt for retry.
+        if self.retryable and any(self.retryable(result.error) for result in event.event_results.values()):
+            return
+        if service := self.active.get(event.snapshot_id):
+            await service.on_SnapshotEvent(event)
+
+    async def finish(self, event: SnapshotCleanupEvent) -> None:
+        if service := self.active.get(event.snapshot_id):
+            await service.on_SnapshotCleanupEvent(event)
+
+    async def result(self, event: ArchiveResultEvent) -> None:
+        if service := self.active.get(event.snapshot_id):
+            if self.output:
+                await self.output(event.snapshot_id, event)
+            await service.on_ArchiveResultEvent(event)
+
+    async def completed(self, event: ProcessCompletedEvent) -> None:
+        # Process events identify the plugin directory instead of a snapshot ID.
+        if service := self._by_dir.get(Path(event.output_dir).parent):
+            if self.output:
+                await self.output(service.snapshot.id, event)
+            await service.on_ProcessCompletedEvent(event)
+
+    async def stdout(self, event: ProcessStdoutEvent) -> None:
+        if service := self._by_dir.get(Path(event.output_dir).parent):
+            await service.on_ProcessStdoutEvent(event)
+
+    async def abort(self, event: CrawlAbortEvent) -> None:
+        for service in tuple(self.active.values()):
+            await service.on_CrawlAbortEvent(event)
+
+    async def run(
+        self,
+        parent: CrawlStartEvent,
+        *,
+        snapshot: Snapshot,
+        output_dir: Path,
+        catalog: PluginCatalog,
+        config: dict,
+        derived: dict,
+        timeout: float,
+        factory: Callable[..., SnapshotService] = SnapshotService,
+        prepare: Callable[[SnapshotService], Awaitable[None]] | None = None,
+        publish_config: bool = True,
+        abort_requested: Callable[[], Awaitable[bool]] | None = None,
+        defer_output_scan: bool = False,
+        stopped: Callable[[], bool] | None = None,
+    ) -> SnapshotCompletedEvent | None:
+        from ..orchestrator import publish_config_events
+
+        key = snapshot.id
+        configs = await publish_config_events(self.bus, config, derived, parent=parent) if publish_config else []
+        if stopped and stopped():
+            return None
+        service = factory(
+            self.bus,
+            url=snapshot.url,
+            snapshot=snapshot,
+            output_dir=output_dir,
+            catalog=catalog,
+            config=RuntimeConfig(user=GlobalConfig(**config), derived=derived),
+            snapshot_phase_timeout=timeout,
+            snapshot_cleanup_phase_timeout=timeout,
+            abort_requested=abort_requested,
+            subscribe=False,
+        )
+        service.defer_output_scan = defer_output_scan
+        if not self._listening:
+            self._listen()
+        event = SnapshotEvent(
+            url=snapshot.url,
+            snapshot_id=key,
+            output_dir=str(output_dir),
+            depth=snapshot.depth,
+            event_parent_id=parent.event_id,
+            event_timeout=timeout,
+            event_handler_timeout=timeout,
+            event_handler_slow_timeout=slow_warning_timeout(timeout),
+        )
+        # The snapshot ID identifies reports, while the output directory
+        # identifies subprocesses. Neither may refer to two active attempts.
+        if key in self.active or output_dir in self._by_dir:
+            raise ValueError(f"Snapshot {key} or output directory {output_dir} is already active")
+        self.events[key] = event
+        self.active[key] = self._by_dir[output_dir] = service
+        if prepare:
+            self._prepare[key] = prepare
+        try:
+            emitted = self.bus.emit(event)
+            await emitted.now(timeout=timeout)
+            await emitted.wait(timeout=timeout)
+            # A displaced owner has no completion. Never wait out a phase
+            # timeout or turn interrupted work into a successful attempt.
+            if service._execution_interrupted or (self.interrupted and self.interrupted()):
+                return None
+            completed = service.completion
+            if completed is None:
+                await emitted.event_results_list()
+                raise RuntimeError(f"Snapshot {key} did not complete")
+            await completed.wait(timeout=timeout)
+            await completed.event_results_list()
+            # Preparation errors already reported in the terminal event
+            # belong to the crawl's aggregate outcome.
+            if not completed.error:
+                await emitted.event_results_list()
+            for item in [event, *configs, *await self.bus.filter("*", child_of=event, past=True, future=False)]:
+                item.event_ttl = 0
+            return None if self.interrupted and self.interrupted() else completed
+        finally:
+            self._prepare.pop(key, None)
+            del self.events[key], self.active[key], self._by_dir[output_dir]
+            service.close()

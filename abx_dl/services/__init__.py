@@ -6,7 +6,7 @@ from .binary_service import PluginBinariesService, PluginBinaryEnvService
 from .crawl_service import CrawlService
 from .crawl_lifecycle_service import CrawlLifecycleService
 from .process_service import ProcessService
-from .snapshot_service import SnapshotService
+from .snapshot_service import SnapshotService, SnapshotServices
 from .tag_service import TagService
 
 __all__ = [
@@ -17,6 +17,7 @@ __all__ = [
     "CrawlLifecycleService",
     "ProcessService",
     "SnapshotService",
+    "SnapshotServices",
     "TagService",
     "PluginBinariesService",
 ]

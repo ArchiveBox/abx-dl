@@ -14,6 +14,7 @@ from pytest_httpserver import HTTPServer
 from abx_dl.catalog import PluginCatalog
 from abx_dl.config import GlobalConfig, RuntimeConfig, get_explicit_user_env
 from abx_dl.events import (
+    ArchiveResultEvent,
     CrawlAbortEvent,
     CrawlCleanupEvent,
     CrawlCompletedEvent,
@@ -35,17 +36,19 @@ from abx_dl.services.binary_service import PluginBinariesService, PluginBinaryEn
 from abx_dl.services.crawl_lifecycle_service import CrawlLifecycleService, SnapshotAttemptError
 from abx_dl.services.crawl_service import CrawlService
 from abx_dl.services.process_service import ProcessService
-from abx_dl.services.snapshot_service import SnapshotService
+from abx_dl.services.snapshot_service import SnapshotService, SnapshotServices
 
 
 @pytest.mark.parametrize(
     "mode",
     [
         "two_snapshots",
+        "concurrent_snapshots",
         "filesystem_error",
         "cleanup_failure",
         "user_abort",
         "takeover",
+        "takeover_after_admission",
         "pre_abort",
         "cancelled",
         "setup_failure",
@@ -71,6 +74,7 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
         config["CHROME_ENABLED"] = False
     bus = create_bus(total_timeout=120.0, name=f"external_scheduler_{mode}_{tmp_path.name}")
     callback_events: list[CrawlStartEvent] = []
+    interrupted_attempts = []
     completed_output = tmp_path / "process-completed.json"
     completed_output.mkdir()
 
@@ -116,6 +120,68 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
             output_dir.write_text("queue checkpoint")
         elif mode in {"user_abort", "takeover"}:
             await event.emit(CrawlAbortEvent(user_initiated=mode == "user_abort")).now()
+        elif mode == "takeover_after_admission":
+            services = SnapshotServices(bus)
+
+            async def takeover(service: SnapshotService) -> None:
+                await bus.emit(CrawlAbortEvent(user_initiated=False)).now()
+
+            interrupted_attempts.append(
+                await services.run(
+                    event,
+                    snapshot=root_snapshot,
+                    output_dir=output_dir / "0",
+                    catalog=catalog.select(["title"]),
+                    config=config,
+                    derived={},
+                    timeout=60,
+                    prepare=takeover,
+                ),
+            )
+        elif mode == "concurrent_snapshots":
+            snapshots = [Snapshot(url=httpserver.url_for(f"/{index}")) for index in range(2)]
+            directories = {snapshot.id: output_dir / str(index) for index, snapshot in enumerate(snapshots)}
+            reported = set()
+            exited = set()
+
+            async def output(key: str, record: ArchiveResultEvent | ProcessCompletedEvent) -> None:
+                if isinstance(record, ArchiveResultEvent):
+                    assert key == record.snapshot_id
+                    reported.add(key)
+                else:
+                    assert Path(record.output_dir).parent == directories[key]
+                    exited.add(key)
+
+            services = SnapshotServices(bus, output=output)
+            # Both URLs must be active at once. Sequential execution would
+            # hide cross-delivery to the other URL's handlers.
+            ready = asyncio.Barrier(2)
+
+            async def prepare(service: SnapshotService) -> None:
+                await ready.wait()
+                assert set(services.active) == set(directories)
+                assert services.events[service.snapshot.id].event_parent_id == event.event_id
+
+            completed = await asyncio.gather(
+                *(
+                    services.run(
+                        event,
+                        snapshot=snapshot,
+                        output_dir=directories[snapshot.id],
+                        catalog=catalog.select(["title"]),
+                        config=config,
+                        derived={},
+                        timeout=60,
+                        prepare=prepare,
+                    )
+                    for snapshot in snapshots
+                ),
+            )
+            assert {item.snapshot_id for item in completed if item and not item.error} == set(directories)
+            assert reported == exited == set(directories)
+            assert not services.active and not services.events
+            for index in range(2):
+                assert (output_dir / str(index) / "title/title.txt").read_text().strip() == f"Queued article {index}"
         elif mode == "cancelled":
             # Cancel the actual scheduler task, without translating shutdown
             # into a user-abort/completion event or changing durable outcomes.
@@ -229,7 +295,11 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
             assert len(await bus.filter(CrawlSetupEvent, child_of=root, past=True, future=False)) == (0 if mode == "pre_abort" else 1)
             assert len(await bus.filter(CrawlCleanupEvent, child_of=root, past=True, future=False)) == 1
             crawl_completed = await bus.filter(CrawlCompletedEvent, child_of=root, past=True, future=False)
-            assert len(crawl_completed) == (0 if mode in {"takeover", "cancelled"} else 1)
+            assert len(crawl_completed) == (0 if mode in {"takeover", "takeover_after_admission", "cancelled"} else 1)
+            if mode == "takeover_after_admission":
+                # Losing ownership suppresses crawl completion and can mask an
+                # exception from the scheduler. Check the returned value too.
+                assert interrupted_attempts == [None]
             if mode in {"filesystem_error", "cleanup_failure"}:
                 assert "IsADirectoryError" in crawl_completed[0].error
                 assert str(completed_output if mode == "cleanup_failure" else output_dir) in crawl_completed[0].error
