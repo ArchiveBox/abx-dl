@@ -186,12 +186,20 @@ async def publish_config_events(
     return events
 
 
-async def run_install_event(bus: EventBus, snapshot: Snapshot, output_dir: Path, timeout: float) -> None:
+async def run_install_event(
+    bus: EventBus,
+    snapshot: Snapshot,
+    output_dir: Path,
+    timeout: float,
+    *,
+    install_plugins: list[str] | None = None,
+) -> None:
     event = bus.emit(
         InstallEvent(
             url=snapshot.url,
             snapshot_id=snapshot.id,
             output_dir=str(output_dir),
+            install_plugins=install_plugins,
             event_timeout=timeout,
             event_handler_slow_timeout=slow_warning_timeout(timeout),
         ),
@@ -230,10 +238,9 @@ async def run_crawl(
     timeout = setup_timeout + batch_timeout + setup_timeout + CrawlCompletedEvent.model_fields["event_timeout"].default + 30.0
     await publish_config_events(bus, config, derived)
     plugins = get_install_plugins(catalog) if catalog else []
-    binaries = None
     if catalog:
         PluginBinaryEnvService(bus, catalog=catalog)
-        binaries = PluginBinariesService(
+        PluginBinariesService(
             bus,
             catalog=catalog,
             auto_install=True,
@@ -245,9 +252,9 @@ async def run_crawl(
         )
 
     async def install(selected: list[Plugin]) -> None:
-        if binaries is not None:
-            binaries.install_plugins = selected
-            await run_install_event(bus, snapshot, output_dir, compute_install_phase_timeout(selected, config))
+        if catalog:
+            timeout = compute_install_phase_timeout(selected, config)
+            await run_install_event(bus, snapshot, output_dir, timeout, install_plugins=[plugin.name for plugin in selected])
 
     async def finish_setup(selected: list[Plugin]) -> None:
         await install(selected)

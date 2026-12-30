@@ -143,7 +143,12 @@ class PluginBinariesService(BaseService):
         current_user_config = current_config.user
         current_derived_config = current_config.derived
         request_events: list[BinaryRequestEvent] = []
+        # A phase may narrow the enabled list, but must never bring back a
+        # disabled plugin or reorder the configured binary requests.
+        selected = set(event.install_plugins) if event.install_plugins is not None else None
         for plugin in self.install_plugins:
+            if selected is not None and plugin.name not in selected:
+                continue
             if await self.should_abort():
                 break
             # Resolved *_BINARY paths are outputs of this phase, not inputs to
