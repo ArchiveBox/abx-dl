@@ -1387,7 +1387,6 @@ class SnapshotServices(BaseService):
             depth=snapshot.depth,
             event_parent_id=parent.event_id,
             event_timeout=timeout,
-            event_handler_timeout=timeout,
             event_handler_slow_timeout=slow_warning_timeout(timeout),
         )
         # The snapshot ID identifies reports, while the output directory

@@ -271,7 +271,6 @@ async def run_crawl(
         snapshot_id=snapshot.id,
         output_dir=str(output_dir),
         event_timeout=timeout,
-        event_handler_timeout=timeout + 30.0,
         event_handler_slow_timeout=slow_warning_timeout(timeout),
     )
     async with services(event):
