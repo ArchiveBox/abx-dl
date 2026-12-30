@@ -25,14 +25,7 @@ from ..events import (
     slow_warning_timeout,
 )
 from ..models import Snapshot
-from .base import BaseService
-
-
-async def _run_event_now(event: BaseEvent, timeout: float | None = None) -> BaseEvent:
-    await event.now(timeout=timeout)
-    await event.wait(timeout=timeout)
-    await event.event_results_list()
-    return event
+from .base import BaseService, run_event_now
 
 
 class SnapshotAttemptError(RuntimeError):
@@ -132,7 +125,7 @@ class CrawlLifecycleService(BaseService):
         failure: BaseException | None = None
         try:
             if not await self.should_abort():
-                await _run_event_now(
+                await run_event_now(
                     event.emit(
                         CrawlSetupEvent(
                             url=self.url,
@@ -145,7 +138,7 @@ class CrawlLifecycleService(BaseService):
                     self.crawl_setup_phase_timeout,
                 )
             if not await self.should_abort():
-                await _run_event_now(
+                await run_event_now(
                     event.emit(
                         CrawlStartEvent(
                             url=self.url,
@@ -209,7 +202,7 @@ class CrawlLifecycleService(BaseService):
         # succeeded or that an embedder's queue is empty. Persist its failure
         # before surfacing the original exception to the CLI caller.
         try:
-            await _run_event_now(
+            await run_event_now(
                 event.emit(
                     CrawlCompletedEvent(
                         url=self.url,
@@ -229,7 +222,7 @@ class CrawlLifecycleService(BaseService):
             raise failure
 
     async def _run_cleanup(self, event: CrawlEvent) -> None:
-        await _run_event_now(
+        await run_event_now(
             event.emit(
                 CrawlCleanupEvent(
                     url=self.url,

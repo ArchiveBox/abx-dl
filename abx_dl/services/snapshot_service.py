@@ -45,6 +45,7 @@ from ..output_files import remove_empty_output_dirs
 from .base import (
     BaseService,
     ProcessExitedBeforeReadyError,
+    run_event_now,
     wait_for_crawl_resume,
     wait_for_process_completed,
     wait_for_process_ready,
@@ -52,13 +53,6 @@ from .base import (
     wait_for_stopped_process,
 )
 from .binary_service import build_plugin_process_env
-
-
-async def _run_event_now(event: BaseEvent, timeout: float | None = None) -> BaseEvent:
-    await event.now(timeout=timeout)
-    await event.wait(timeout=timeout)
-    await event.event_results_list()
-    return event
 
 
 def _matches_input_url(url: str, patterns: list[str]) -> bool | None:
@@ -546,7 +540,7 @@ class SnapshotService(BaseService):
                     finalize_snapshot=False,
                     event_timeout=self.snapshot_cleanup_phase_timeout,
                 )
-                await _run_event_now(event.emit(cleanup_event), self.snapshot_cleanup_phase_timeout)
+                await run_event_now(event.emit(cleanup_event), self.snapshot_cleanup_phase_timeout)
                 event._background_cleaned = True
             if settled and self._readers:
                 await self._finish_readers()
@@ -572,7 +566,7 @@ class SnapshotService(BaseService):
                 )
                 if await asyncio.to_thread(_write_unrelated_input_result, self.output_dir, ar, also_print=self.emit_jsonl):
                     now = datetime.now(UTC).isoformat()
-                    await _run_event_now(
+                    await run_event_now(
                         event.emit(
                             ArchiveResultEvent(
                                 snapshot_id=ar.snapshot_id,
@@ -682,7 +676,7 @@ class SnapshotService(BaseService):
             else:
                 foreground_process = event.emit(process_event)
                 try:
-                    await _run_event_now(foreground_process, handler_timeout)
+                    await run_event_now(foreground_process, handler_timeout)
                 except Exception as error:
                     # A foreground hook can also finish successfully on disk
                     # while one of its completion listeners fails. Only defer
@@ -999,7 +993,7 @@ class SnapshotService(BaseService):
                 event_handler_slow_timeout=slow_warning_timeout(self.snapshot_cleanup_phase_timeout),
             )
             try:
-                await _run_event_now(event.emit(cleanup_event), self.snapshot_cleanup_phase_timeout)
+                await run_event_now(event.emit(cleanup_event), self.snapshot_cleanup_phase_timeout)
             except BaseException as error:
                 if snapshot_error is None or not isinstance(error, Exception):
                     if snapshot_error is not None:
@@ -1031,7 +1025,7 @@ class SnapshotService(BaseService):
         # Completion describes a settled attempt, not successful extraction.
         # Publish its actual failure after all recorders stop, so consumers can
         # terminalize that attempt while independent queued work continues.
-        await _run_event_now(
+        await run_event_now(
             event.emit(
                 SnapshotCompletedEvent(
                     url=url,
@@ -1188,7 +1182,7 @@ class SnapshotService(BaseService):
                             event_timeout=grace + 10.0,
                         ),
                     )
-                    await _run_event_now(pending_kill, pending_kill.event_timeout)
+                    await run_event_now(pending_kill, pending_kill.event_timeout)
                 except Exception as error:
                     cleanup_errors.append(error)
                 try:

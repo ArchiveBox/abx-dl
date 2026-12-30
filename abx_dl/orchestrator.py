@@ -106,6 +106,7 @@ from .services import (
     SnapshotService,
     TagService,
 )
+from .services.base import run_event_now
 
 
 def get_install_plugins(catalog: PluginCatalog) -> list[Plugin]:
@@ -226,9 +227,7 @@ async def install_plugins(
                     event_handler_slow_timeout=slow_warning_timeout(install_timeout),
                 ),
             )
-            await install_event.now(timeout=install_timeout)
-            await install_event.wait(timeout=install_timeout)
-            await install_event.event_results_list()
+            await run_event_now(install_event, install_timeout)
         finally:
             await bus.wait_until_idle()
 
@@ -317,9 +316,7 @@ async def parse_input(
                 event_handler_slow_timeout=slow_warning_timeout(install_timeout),
             ),
         )
-        await install_event.now(timeout=install_timeout)
-        await install_event.wait(timeout=install_timeout)
-        await install_event.event_results_list()
+        await run_event_now(install_event, install_timeout)
         await bus.wait_until_idle()
 
         snapshot_event = bus.emit(
@@ -332,9 +329,7 @@ async def parse_input(
                 event_handler_slow_timeout=slow_warning_timeout(snapshot_timeout),
             ),
         )
-        await snapshot_event.now(timeout=snapshot_timeout)
-        await snapshot_event.wait(timeout=snapshot_timeout)
-        await snapshot_event.event_results_list()
+        await run_event_now(snapshot_event, snapshot_timeout)
         await bus.wait_until_idle()
         discoveries = await bus.filter(
             SnapshotDiscoveredEvent,
@@ -582,9 +577,7 @@ async def download(
                 event_handler_slow_timeout=slow_warning_timeout(install_phase_timeout),
             ),
         )
-        await install_event.now(timeout=install_phase_timeout)
-        await install_event.wait(timeout=install_phase_timeout)
-        await install_event.event_results_list()
+        await run_event_now(install_event, install_phase_timeout)
         await bus.wait_until_idle()
         crawl_event_timeout = crawl_setup_phase_timeout + snapshot_phase_timeout + crawl_cleanup_phase_timeout
         crawl_event = CrawlEvent(

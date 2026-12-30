@@ -26,6 +26,7 @@ from ..models import Hook, Plugin
 from ..output_files import remove_empty_output_dirs
 from .base import (
     BaseService,
+    run_event_now,
     wait_for_crawl_resume,
     wait_for_process_completed,
     wait_for_process_ready,
@@ -33,13 +34,6 @@ from .base import (
     wait_for_stopped_process,
 )
 from .binary_service import build_plugin_process_env
-
-
-async def _run_event_now(event: BaseEvent, timeout: float | None = None) -> BaseEvent:
-    await event.now(timeout=timeout)
-    await event.wait(timeout=timeout)
-    await event.event_results_list()
-    return event
 
 
 class CrawlService(BaseService):
@@ -203,7 +197,7 @@ class CrawlService(BaseService):
                 )
             else:
                 foreground_process = event.emit(process_event)
-                await _run_event_now(foreground_process, handler_timeout)
+                await run_event_now(foreground_process, handler_timeout)
                 if await self.should_abort():
                     return
                 completed_process = await self.bus.find(
@@ -326,7 +320,7 @@ class CrawlService(BaseService):
         # await the killing of any setup hooks that should still be running
         if pending_kills:
             kill_results = await asyncio.gather(
-                *(_run_event_now(pending_kill, pending_kill.event_timeout) for pending_kill in pending_kills),
+                *(run_event_now(pending_kill, pending_kill.event_timeout) for pending_kill in pending_kills),
                 return_exceptions=True,
             )
             for result in kill_results:
