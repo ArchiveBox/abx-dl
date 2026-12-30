@@ -26,7 +26,7 @@ See the [abx-dl skill](https://github.com/ArchiveBox/abx-dl/blob/main/skills/abx
 - Open and visually inspect every screenshot at its captured size before showing it. Check correctness, alignment of text and icons, spacing, contrast, readability, clipping, overlap, missing assets, loading states and rendering glitches. Fix problems, recapture and inspect again.
 
 - Never open a PR, including a draft, without an explicit user request.
-- Migrations, database schema changes and persistent indexes require a separate PR and explicit approval.
+- Database migrations, schema changes and persistent indexes require a PR and explicit approval. Include them in the related feature or fix PR if applicable. Never push them directly to `main`.
 - **Every PR description must start with WHY the change is needed.** Explain the alternatives actually considered and why you chose this approach. Include relevant reasoning from WHY comments and links to related issues, code or references. Embed inspected workflow screenshots directly beside the behavior they demonstrate and verify they render. Never add “Validation” or “Evidence” sections.
 
 - Each plugin owns its dependencies, SDK imports, requests, decisions, rules, output parsing and presentation. Hooks must run independently of ArchiveBox and `abx-dl`. Never mention or special-case individual plugins in ArchiveBox, `abx-dl`, `abxpkg` or `base`. Never import a plugin or its SDK there, even lazily, or branch on its name, settings, service, filenames or output paths. Use existing discovery, hook and presentation contracts.
