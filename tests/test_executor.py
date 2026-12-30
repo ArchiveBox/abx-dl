@@ -1520,7 +1520,7 @@ def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_pat
     catalog = PluginCatalog.discover().select(["chrome", "twocaptcha"])
     plugin = catalog["chrome"]
     selected_hook = next(hook for hook in plugin.hooks if hook.name == "on_Snapshot__30_chrome_navigate")
-    selected = {plugin.name: {selected_hook.name}}
+    selected: dict[str, set[str] | None] = {plugin.name: {selected_hook.name}}
     if observer:
         selected["twocaptcha"] = {"on_Snapshot__14_twocaptcha.daemon.bg"}
     bus = create_bus(total_timeout=20.0, name=f"selected_snapshot_hooks_{tmp_path.name}")
