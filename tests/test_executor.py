@@ -1515,9 +1515,14 @@ def test_download_does_not_spawn_disabled_plugin_hooks(tmp_path: Path, plugin_na
     assert cleanup_events[0].finalize_snapshot is True
 
 
-def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_path: Path) -> None:
-    plugin = PluginCatalog.discover()["chrome"]
+@pytest.mark.parametrize("observer", [False, True])
+def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_path: Path, observer: bool) -> None:
+    catalog = PluginCatalog.discover().select(["chrome", "twocaptcha"])
+    plugin = catalog["chrome"]
     selected_hook = next(hook for hook in plugin.hooks if hook.name == "on_Snapshot__30_chrome_navigate")
+    selected = {plugin.name: {selected_hook.name}}
+    if observer:
+        selected["twocaptcha"] = {"on_Snapshot__14_twocaptcha.daemon.bg"}
     bus = create_bus(total_timeout=20.0, name=f"selected_snapshot_hooks_{tmp_path.name}")
     ProcessService(bus, emit_jsonl=False, interactive_tty=False)
     snapshot = Snapshot(url="https://example.com", id="snap-123")
@@ -1526,10 +1531,10 @@ def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_pat
         url="https://example.com",
         snapshot=snapshot,
         output_dir=tmp_path / "run",
-        catalog=PluginCatalog({plugin.name: plugin}),
-        config=_runtime_config(CHROME_TIMEOUT=5),
+        catalog=catalog,
+        config=_runtime_config(CHROME_TIMEOUT=5, TWOCAPTCHA_API_KEY=""),
         snapshot_phase_timeout=5.0,
-        selected_hooks_by_plugin={plugin.name: {selected_hook.name}},
+        selected_hooks_by_plugin=selected,
     )
 
     async def run() -> list[ProcessEvent]:
@@ -1546,9 +1551,11 @@ def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_pat
         await bus.wait_until_idle()
         return await bus.filter(ProcessEvent, child_of=root_event, past=True, future=False)
 
-    process_events = asyncio.run(run())
-
-    assert [event.hook_name for event in process_events] == [selected_hook.name]
+    process_events = sorted(asyncio.run(run()), key=lambda event: event.event_created_at)
+    expected = ["on_Snapshot__14_twocaptcha.daemon.bg", selected_hook.name] if observer else [selected_hook.name]
+    assert [event.hook_name for event in process_events] == expected
+    assert process_events[-1].timeout == (95 if observer else 5)
+    assert process_events[-1].env["CHROME_TIMEOUT"] == "5"
     assert {event.hook_name for event in process_events}.isdisjoint(hook.name for hook in plugin.hooks if hook != selected_hook)
 
 
@@ -3152,10 +3159,14 @@ def test_snapshot_urls_require_new_navigation_and_no_prior_output(
 ) -> None:
     url = httpserver.url_for("/document")
     output_dir = tmp_path / "capture"
-    producer = tmp_path / "plugins" / "chrome"
+    producer = tmp_path / "plugins" / "browser"
     consumer = tmp_path / "plugins" / "consumer"
     producer.mkdir(parents=True)
     consumer.mkdir()
+    # The URL filter must follow the declared output even when the producer
+    # directory has a different name from the installed browser plugin.
+    outputs = PluginCatalog.discover()["chrome"].manifest["canonical_outputs"]
+    (producer / "config.json").write_text(json.dumps({"canonical_outputs": outputs}))
     hook = "on_Snapshot__53_consume"
     reason = "No matching consumer URL"
     nav = {"url": url, "finalUrl": url} if navigation != "unknown" else {"url": url}
@@ -3165,7 +3176,7 @@ def test_snapshot_urls_require_new_navigation_and_no_prior_output(
     (consumer / "config.json").write_text(
         json.dumps(
             {
-                "required_plugins": ["chrome"],
+                "required_plugins": [producer.name],
                 "output_str_type": "text",
                 "properties": {"CONSUMER_ENABLED": {"type": "boolean", "default": True}},
                 "hooks": {"consume": {"urls": ["https://*.archivebox.io/*"]}},
@@ -3177,7 +3188,7 @@ def test_snapshot_urls_require_new_navigation_and_no_prior_output(
     consume.write_text(f"#!{sys.executable}\nprint({line!r})\n")
     consume.chmod(0o755)
     if navigation == "overwritten":
-        previous = output_dir / "chrome" / "navigation.json"
+        previous = output_dir / producer.name / "navigation.json"
         previous.parent.mkdir(parents=True)
         previous.write_text("{}")
     retained = output_dir / "consumer" / "previous.txt"
@@ -3200,7 +3211,7 @@ def test_snapshot_urls_require_new_navigation_and_no_prior_output(
         bus=bus,
     )
 
-    expected_hooks = ["chrome"] if navigation == "fresh" else ["chrome", "consumer"]
+    expected_hooks = [producer.name] if navigation == "fresh" else [producer.name, "consumer"]
     assert [event.plugin_name for event in processes if event.hook_name.startswith("on_Snapshot")] == expected_hooks
     assert len(completed) == 1 and not completed[0].error
     (result,) = (event for event in results if event.plugin == "consumer")
@@ -3217,7 +3228,7 @@ def test_snapshot_urls_require_new_navigation_and_no_prior_output(
     assert (result_record["hook_name"], result_record["status"], result_record["output_str"]) == (hook, expected_status, reason)
     assert [file["path"] for file in result_record["output_files"]] == [file.path for file in result.output_files]
     assert result_record in list(map(json.loads, capsys.readouterr().out.splitlines()))
-    assert json.loads((output_dir / "chrome" / "navigation.json").read_text()) == nav
+    assert json.loads((output_dir / producer.name / "navigation.json").read_text()) == nav
     if navigation == "retained-output":
         assert retained.read_text() == "previous capture"
     else:

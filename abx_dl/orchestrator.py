@@ -12,8 +12,8 @@ Full event tree for a typical run::
 
     CrawlEvent                                  # internal lifecycle root
     ├── CrawlSetupEvent                         # plugin on_CrawlSetup hooks run here
-    │   ├── ProcessEvent  (bg: chrome_launch)
-    │   ├── ProcessEvent  (FG: chrome_wait)
+    │   ├── ProcessEvent  (background setup)
+    │   ├── ProcessEvent  (foreground setup)
     │   │   └── ProcessCompletedEvent
     │   └── ...
     │

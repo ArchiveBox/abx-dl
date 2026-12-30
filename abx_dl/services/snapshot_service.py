@@ -153,16 +153,15 @@ class SnapshotService(BaseService):
         │       │  ── Snapshot hook handlers run serially ──
         │       │  (the event matching this service's snapshot context)
         │       │
-        │       ├── on_Snapshot__35_wget.finite.bg
+        │       ├── Background snapshot hook
         │       │   └── ProcessEvent
         │       │       ├── ProcessStdoutEvent
         │       │       │   ├── SnapshotDiscoveredEvent
         │       │       │   └── ArchiveResultEvent (inline)
         │       │       └── ProcessCompletedEvent
         │       │           └── ArchiveResultEvent (enriched)
-        │       ├── on_Snapshot__00_chrome_launch.daemon.bg
-        │       ├── on_Snapshot__54_title
-        │       ├── on_Snapshot__93_hashes
+        │       ├── Foreground snapshot hooks
+        │       ├── Final file consumers
         │       │
         │       │  ── After all hook handlers ──
         │       │
@@ -240,6 +239,14 @@ class SnapshotService(BaseService):
                     continue
                 self.hooks.append((plugin, hook))
         self.hooks = order_hooks(self.hooks)
+        # Hosts can defer the file inventory. Watch only declared navigation
+        # outputs so URL selection still sees a fresh document in that mode.
+        self._navigation_paths = {
+            plugin.name: self.output_dir / plugin.name / path
+            for plugin in catalog.values()
+            for node in plugin.manifest.get("canonical_outputs", ())
+            if node.get("name") == "navigation" and (path := node.get("contentUrl"))
+        }
         self._each = [
             (plugin, hook, rule) for plugin, hook in self.hooks if (rule := plugin.config.hooks.get(hook.action)) and rule.run == "each"
         ]
@@ -328,7 +335,7 @@ class SnapshotService(BaseService):
 
     async def _should_create_output_dir(self, plugin: Plugin, hook: Hook) -> bool:
         # Preparing directories only needs the enable switch. Building the
-        # whole environment here reads chrome/browser.json once per hook
+        # whole environment here reads browser state once per hook
         # before the first one can even start. Resolve it at execution time
         # so later hooks see the browser identity published by earlier ones.
         key = plugin.enabled_key
@@ -479,7 +486,7 @@ class SnapshotService(BaseService):
             source = (self.output_dir if getattr(output, "root_relative", False) else source_dir) / output.path
             # Only this foreground child publishing a new marker proves that
             # navigation belongs to the current attempt, not an earlier run.
-            if source != self.output_dir / "chrome/navigation.json":
+            if source != self._navigation_paths.get(completed.plugin_name):
                 continue
             candidates, patterns.pending = patterns.pending, []
             urls = await asyncio.to_thread(_read_input_urls, source, self.url, completed.exit_code)
@@ -593,10 +600,19 @@ class SnapshotService(BaseService):
             # replacing it here silently drops the selected authentication state.
             timeout_key = f"{plugin.name.upper()}_TIMEOUT"
             timeout = plugin_config[timeout_key] if timeout_key in plugin.config.properties else plugin_config.TIMEOUT
-            # The subprocess watchdog starts before Chrome can observe a solve.
-            # Keep CHROME_TIMEOUT unchanged inside the hook: only a live solver
-            # can spend this reserve, and only on snapshots with its observer.
-            if hook.name == "on_Snapshot__30_chrome_navigate" and any(name == "twocaptcha" for name, _ in self._hook_timeouts):
+            # Navigation can wait for a service started earlier in this snapshot.
+            # Only extend the subprocess watchdog. The hook itself decides if
+            # the service is active and needs the extra time.
+            if (
+                plugin.name in self._navigation_paths
+                and not hook.is_background
+                and rule
+                and rule.after
+                and any(
+                    predecessor.is_background and predecessor.id in rule.after and (owner.name, predecessor.name) in self._hook_timeouts
+                    for owner, predecessor in self.hooks
+                )
+            ):
                 timeout += 90
             self._hook_timeouts[(plugin.name, hook.name)] = timeout
             # Snapshot background hooks own resources that are explicitly
@@ -628,9 +644,8 @@ class SnapshotService(BaseService):
                 process_event.hook_args.extend([f"--source={self.output_dir / source}", f"--source-index={source_index}"])
             process_event._snapshot_force_stop_signal = event._force_stop_signal
             if self.defer_output_scan:
-                # Track only this attempt's navigation without walking the browser profile.
-                navigation = self.output_dir / "chrome/navigation.json"
-                process_event._output_paths = (navigation,) if patterns.pending and navigation.is_relative_to(plugin_output_dir) else ()
+                navigation = self._navigation_paths.get(plugin.name)
+                process_event._output_paths = (navigation,) if patterns.pending and navigation else ()
             process_event._wait_for_background_cleanup = settled
             if hook.is_background:
                 event._background_cleaned = False
