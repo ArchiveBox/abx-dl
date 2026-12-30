@@ -3746,7 +3746,7 @@ def test_git_recapture_keeps_unchanged_checkout_files_in_result(tmp_path: Path) 
     catalog = PluginCatalog.discover()
     for _attempt in range(2):
         results = _run_download(
-            "https://github.com/ArchiveBox/abxpkg.git",
+            "https://github.com/ArchiveBox/abxpkg",
             catalog,
             output_dir,
             selected_plugins=["git"],
