@@ -1,8 +1,10 @@
 {
+  "tests/test_ci_ai_credentials.py": 2,
   "tests/test_ci_matrix.py": 3,
   "tests/test_cleanup_failures.py": 131,
   "tests/test_cli.py": 135,
   "tests/test_config.py": 9,
+  "tests/test_config_filesystem.py": 2,
   "tests/test_crawl_resource_loss.py": 115,
   "tests/test_crawl_scheduler.py": 148,
   "tests/test_dependencies.py": 2,
@@ -14,7 +16,15 @@
   "tests/test_packaging.py": 3,
   "tests/test_permissions.py": 2,
   "tests/test_plugins.py": 4,
+  "tests/test_process_control_io.py": 9,
+  "tests/test_process_output_io.py": 14,
+  "tests/test_process_runtime_files.py": 3,
+  "tests/test_process_stderr_batches.py": 3,
+  "tests/test_process_utils.py": 5,
+  "tests/test_runtime_persona_storage.py": 8,
   "tests/test_search_command_lifecycle.py": 4,
+  "tests/test_snapshot_cleanup.py": 23,
+  "tests/test_snapshot_output_sizes.py": 5,
   "tests/test_snapshot_resource_loss.py": 108,
   "tests/test_validate_crawl.py": 2
 }

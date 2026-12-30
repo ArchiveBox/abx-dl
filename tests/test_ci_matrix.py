@@ -14,6 +14,7 @@ import pytest
         ("linux", 1, 1),
         ("linux", 4, 4),
         ("linux", 5, 5),
+        ("linux", 1, 6),
         ("macos", 5, 5),
         ("linux", 5, 0),
         ("linux", 5, 2),
@@ -50,8 +51,9 @@ def test_ci_matrix_runs_every_file_on_linux_and_preserves_mac_coverage(tmp_path,
     for item in matrix:
         assert all(original_python[path] == item["python"] for path in item["files"])
         assert item["files_arg"] == " ".join(item["files"])
-    if platform == "linux":
-        assert len(matrix) < len(expected)
+    # A macOS runner has the same per-job setup cost even for a file that
+    # takes a few seconds to test. Keep batching on both platforms.
+    assert len(matrix) < len(expected)
     assert len(expected) == len(set(expected))
     assert {item["os"] for item in matrix} == {"ubuntu-26.04" if platform == "linux" else "macos-15"}
     assert {item["python"] for item in matrix} == {"3.12", "3.13", "3.14"}
@@ -59,7 +61,7 @@ def test_ci_matrix_runs_every_file_on_linux_and_preserves_mac_coverage(tmp_path,
     durations = json.loads((root / ".github/test-durations.json").read_text())
     seconds = [sum(durations.get(path, 60) for path in item["files"]) for item in matrix]
     assert seconds == sorted(seconds, reverse=True)
-    # The shared selector reserves at most one wave of the shortest eligible jobs.
+    # The shared selector sets the job budget independently of the runner count.
     for item in reversed(matrix):
         hosted_required = any("# ci-runner: hosted" in (root / path).read_text().splitlines()[:5] for path in item["files"])
         expected_local = local_available and not hosted_required and budget > 0

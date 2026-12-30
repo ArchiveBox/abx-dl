@@ -136,7 +136,7 @@ jobs:
               raise SystemExit("No test files discovered")
 
           platform = os.environ["CI_TEST_PLATFORM"]
-          local_available = int(os.environ.get("LOCAL_CI_ONLINE_RUNNERS", "0")) > 0
+          local_available = platform == "linux" and int(os.environ.get("LOCAL_CI_ONLINE_RUNNERS", "0")) > 0
           expected_files = []
           matrix = []
           durations = json.loads(Path(".github/test-durations.json").read_text())
@@ -149,9 +149,10 @@ jobs:
               else:
                   os_name = "ubuntu-26.04"
               expected_files.append(test_file)
-              eligible = os_name == "ubuntu-26.04" and "# ci-runner: hosted" not in Path(test_file).read_text().splitlines()[:5]
-              # Keep each file's Python assignment. Only batch measured short,
-              # ordinary tests; plugin-specific tests remain in abx-plugins.
+              eligible = "# ci-runner: hosted" not in Path(test_file).read_text().splitlines()[:5]
+              # macOS spends more time provisioning each runner than executing
+              # short tests. Share that setup only within the assigned OS/Python
+              # cell. Hosted-only files must stay separate from local batches.
               if eligible and durations.get(test_file, 60) < 30:
                   batches.setdefault((os_name, python_version), []).append(test_file)
               else:
@@ -162,8 +163,8 @@ jobs:
               return sum(durations.get(path, 60) for path in item["files"])
 
           matrix.sort(key=test_seconds, reverse=True)
-          # Match ArchiveBox and abx-plugins. Fill idle slots with the shortest
-          # eligible jobs so long captures don't queue behind busy local runners.
+          # Assign the shortest eligible jobs first within the shared runner
+          # budget so long captures don't queue behind busy local runners.
           budget = int(os.environ.get("UGNAS_CI_MAX_JOBS", "0"))
           eligible_jobs = [item for item in matrix if item["local"]]
           for item in eligible_jobs[:max(0, len(eligible_jobs) - budget)]:
