@@ -2241,15 +2241,10 @@ def test_crawl_setup_background_daemon_survives_until_explicit_cleanup(tmp_path:
         f"exit_code={daemon_completed.exit_code} stdout={daemon_completed.stdout!r} stderr={daemon_completed.stderr!r}"
     )
     assert daemon_completed.exit_code == 0
-    cleanup_records = []
-    for line in daemon_completed.stdout.splitlines():
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict):
-            cleanup_records.append(record)
-    assert {"succeeded": True, "skipped": False} in cleanup_records
+    # Chrome reports readiness as JSONL and confirms local shutdown on stderr.
+    ready = json.loads(daemon_completed.stdout)
+    assert (ready["type"], ready["status"]) == ("Process", "ready")
+    assert daemon_completed.stderr.rstrip().endswith(" exited successfully")
 
 
 def test_crawl_completed_waits_for_cleanup_process_listeners(tmp_path: Path) -> None:

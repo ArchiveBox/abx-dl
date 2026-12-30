@@ -107,20 +107,15 @@ def validate_crawl_isolation(
         return process
 
     setup_process = require_process("chrome", CHROME_CRAWL_SETUP_HOOK, "Chrome")
-    setup_records = []
-    for line in str(setup_process.get("stdout", "")).splitlines():
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict):
-            setup_records.append(record)
-    if {"succeeded": True, "skipped": False} not in setup_records:
-        raise SystemExit(
-            "Crawl-owned Chrome daemon did not report successful non-skipped cleanup",
-        )
+    # A skipped hook can also exit zero. Require the daemon's readiness record
+    # and successful local shutdown, and check that the waiter observed CDP.
+    ready = json.loads(str(setup_process["stdout"]))
+    if (ready.get("type"), ready.get("status")) != ("Process", "ready"):
+        raise SystemExit("Crawl-owned Chrome daemon did not report readiness")
+    if not str(setup_process["stderr"]).rstrip().endswith(" exited successfully"):
+        raise SystemExit("Crawl-owned Chrome daemon did not report successful cleanup")
     wait_process = require_process("chrome", CHROME_CRAWL_WAIT_HOOK, "Chrome")
-    if " ready pid=" not in str(wait_process.get("stdout", "")):
+    if " ready pid=" not in str(wait_process.get("stderr", "")):
         raise SystemExit("Crawl-owned Chrome readiness hook did not observe a ready CDP session")
 
     require_process("ublock", UBLOCK_CRAWL_SETUP_HOOK, "uBlock")
