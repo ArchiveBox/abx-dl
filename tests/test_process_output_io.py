@@ -195,6 +195,7 @@ def test_real_hook_cancellation_finishes_output_consumers_and_completion(tmp_pat
         final_line = asyncio.Event()
         release_final = asyncio.Event()
         observed: list[str] = []
+        diagnostics: list[str] = []
         completions: list[ProcessCompletedEvent] = []
 
         async def record_completion(event: ProcessCompletedEvent):
@@ -202,15 +203,19 @@ def test_real_hook_cancellation_finishes_output_consumers_and_completion(tmp_pat
 
         bus.on(ProcessCompletedEvent, record_completion)
 
-        async def consume(event: ProcessStdoutEvent):
+        async def consume_progress(event: ProcessStderrEvent):
+            diagnostics.append(event.line)
             if event.line.startswith("parsing "):
                 first_line.set()
                 await release_first.wait()
-            elif '"type": "Snapshot"' in event.line:
+
+        async def consume(event: ProcessStdoutEvent):
+            if json.loads(event.line)["type"] == "Snapshot":
                 final_line.set()
                 await release_final.wait()
             observed.append(event.line)
 
+        bus.on(ProcessStderrEvent, consume_progress)
         bus.on(ProcessStdoutEvent, consume)
         hook_task = asyncio.create_task(
             execute_hook(
@@ -227,7 +232,7 @@ def test_real_hook_cancellation_finishes_output_consumers_and_completion(tmp_pat
             started = await bus.find(ProcessStartedEvent, past=True, future=False)
             assert isinstance(started, ProcessStartedEvent)
             # Actual FIFO input lets the real parser exit only after the first
-            # stdout consumer is waiting. Completion then stops streaming and
+            # stderr consumer is waiting. Completion then stops streaming and
             # drains the remaining real Snapshot/ArchiveResult lines.
             await asyncio.to_thread(source.write_text, "https://example.com/discovered\n")
             assert await asyncio.wait_for(started.subprocess.wait(), 10) == 0
@@ -250,8 +255,11 @@ def test_real_hook_cancellation_finishes_output_consumers_and_completion(tmp_pat
             assert len(completions) == 1, "Cancelled owner lost its final completion"
             completed = completions[0]
             assert completed.cancelled
-            records = [json.loads(line) for line in observed if line.startswith("{")]
+            records = [json.loads(line) for line in observed]
             assert [record["status"] for record in records if record.get("type") == "ArchiveResult"] == ["succeeded"]
+            # Cancellation replaces completion stderr, but the live stream
+            # must still deliver the parser's final summary.
+            assert "".join(diagnostics).splitlines()[-1] == records[-1]["output_str"]
             assert observed == completed.stdout.splitlines()
             assert [json.loads(line)["url"] for line in (output / "urls.jsonl").read_text().splitlines()] == [
                 "https://example.com/discovered",
@@ -363,6 +371,13 @@ def test_foreground_stdout_filter_preserves_parser_output(tmp_path: Path):
         bus = create_bus(total_timeout=20.0, name=f"parser_output_{tmp_path.name}")
         service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
         service.stdout_filter = lambda line: not line.startswith("{") or json.loads(line).get("type") != "Snapshot"
+        # Diagnostic events expire on delivery, so observe the live stream.
+        diagnostics: list[str] = []
+
+        async def record_stderr(event: ProcessStderrEvent):
+            diagnostics.append(event.line)
+
+        bus.on(ProcessStderrEvent, record_stderr)
         try:
             completed = await execute_hook(
                 hook,
@@ -375,11 +390,12 @@ def test_foreground_stdout_filter_preserves_parser_output(tmp_path: Path):
             await bus.wait_until_idle()
             assert completed.exit_code == 0
             streamed = await bus.filter(ProcessStdoutEvent, past=True, future=False)
-            records = [json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")]
+            records = [json.loads(line) for line in completed.stdout.splitlines()]
             assert {record["url"] for record in records if record["type"] == "Snapshot"} == urls
             assert {json.loads(line)["url"] for line in (output / "urls.jsonl").read_text().splitlines()} == urls
-            assert any(event.line.startswith("parsing ") for event in streamed)
-            assert [json.loads(event.line)["type"] for event in streamed if event.line.startswith("{")] == ["ArchiveResult"]
+            assert "".join(diagnostics) == completed.stderr
+            assert any(line.startswith("parsing ") for line in completed.stderr.splitlines())
+            assert [json.loads(event.line)["type"] for event in streamed] == ["ArchiveResult"]
         finally:
             await bus.destroy(clear=True)
 
