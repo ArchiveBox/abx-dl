@@ -236,8 +236,8 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
 
     async def run() -> None:
         PluginBinaryEnvService(bus, catalog=catalog)
-        BinaryService(bus, auto_install=True)
-        PluginBinariesService(
+        BinaryService(bus, auto_install=False)
+        binaries = PluginBinariesService(
             bus,
             catalog=catalog,
             auto_install=True,
@@ -247,7 +247,16 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
         )
         processes = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
         ArchiveResultService(bus, emit_jsonl=False)
-        CrawlService(bus, url=root_snapshot.url, snapshot=root_snapshot, output_dir=output_dir, catalog=catalog)
+        CrawlService(
+            bus,
+            url=root_snapshot.url,
+            snapshot=root_snapshot,
+            output_dir=output_dir,
+            catalog=catalog,
+            binaries=binaries,
+            install_timeout=120.0,
+            setup_timeout=60.0,
+        )
         CrawlLifecycleService(
             bus,
             url=root_snapshot.url,
@@ -260,14 +269,6 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
         )
         try:
             await bus.emit(MachineEvent(config=config, config_type="user")).now()
-            # Like download(), keep the provider environments on the crawl bus.
-            # Destroying a separate install bus loses NODE_PATH for Chrome's dependencies.
-            install = bus.emit(
-                InstallEvent(url=root_snapshot.url, snapshot_id=root_snapshot.id, output_dir=str(output_dir), event_timeout=120.0),
-            )
-            await install.now()
-            await install.wait()
-            await install.event_results_list()
             root = CrawlEvent(url=root_snapshot.url, snapshot_id=root_snapshot.id, output_dir=str(output_dir), event_timeout=120.0)
             if mode == "pre_abort":
                 await bus.emit(CrawlAbortEvent(event_parent_id=root.event_id)).now()
@@ -292,7 +293,11 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
             if mode == "disabled_setup":
                 assert all(event.plugin_name != "chrome" for event in started)
             assert len(callback_events) == (0 if mode == "pre_abort" else 1)
-            assert len(await bus.filter(CrawlSetupEvent, child_of=root, past=True, future=False)) == (0 if mode == "pre_abort" else 1)
+            setup = await bus.filter(CrawlSetupEvent, child_of=root, past=True, future=False)
+            installs = await bus.filter(InstallEvent, past=True, future=False)
+            assert len(setup) == len(installs) == (0 if mode == "pre_abort" else 1)
+            if setup:
+                assert installs[0].event_parent_id == setup[0].event_id
             assert len(await bus.filter(CrawlCleanupEvent, child_of=root, past=True, future=False)) == 1
             crawl_completed = await bus.filter(CrawlCompletedEvent, child_of=root, past=True, future=False)
             assert len(crawl_completed) == (0 if mode in {"takeover", "takeover_after_admission", "cancelled"} else 1)

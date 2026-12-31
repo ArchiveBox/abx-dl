@@ -139,9 +139,9 @@ class SnapshotService(BaseService):
     The SnapshotEvent is emitted by CrawlLifecycleService after the
     install and crawl-setup phases have already completed::
 
-        InstallEvent
         CrawlEvent
         ├── CrawlSetupEvent (crawl-setup hooks)
+        │   └── InstallEvent
         ├── CrawlStartEvent
         │   └── SnapshotEvent (depth=0)                    # triggers this service
         │       │

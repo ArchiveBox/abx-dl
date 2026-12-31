@@ -17,7 +17,6 @@ from abx_dl.events import (
     CrawlEvent,
     CrawlSetupEvent,
     CrawlStartEvent,
-    InstallEvent,
     MachineEvent,
     ProcessCompletedEvent,
     ProcessKillEvent,
@@ -176,8 +175,8 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
 
     async def run() -> None:
         PluginBinaryEnvService(bus, catalog=catalog)
-        BinaryService(bus, auto_install=True)
-        PluginBinariesService(
+        BinaryService(bus, auto_install=False)
+        binaries = PluginBinariesService(
             bus,
             catalog=catalog,
             auto_install=True,
@@ -187,19 +186,20 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
         )
         processes = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
         ArchiveResultService(bus, emit_jsonl=False)
-        CrawlService(bus, url=root_snapshot.url, snapshot=root_snapshot, output_dir=output_dir, catalog=catalog)
+        CrawlService(
+            bus,
+            url=root_snapshot.url,
+            snapshot=root_snapshot,
+            output_dir=output_dir,
+            catalog=catalog,
+            binaries=binaries,
+            install_timeout=120.0,
+            setup_timeout=60.0,
+        )
         if loss_phase == "before_admission":
             bus.on(CrawlSetupEvent, lose_ready_browser_before_admission)
         try:
             await bus.emit(MachineEvent(config=config, config_type="user")).now()
-            # Like download(), keep the provider environments on the crawl bus.
-            # Destroying a separate install bus loses NODE_PATH for Chrome's dependencies.
-            install = bus.emit(
-                InstallEvent(url=root_snapshot.url, snapshot_id=root_snapshot.id, output_dir=str(output_dir), event_timeout=120.0),
-            )
-            await install.now()
-            await install.wait()
-            await install.event_results_list()
             root = bus.emit(
                 CrawlEvent(url=root_snapshot.url, snapshot_id=root_snapshot.id, output_dir=str(output_dir), event_timeout=120.0),
             )

@@ -24,11 +24,29 @@ from ..config import (
     is_path_like_env_value,
     managed_binary_projection_target,
 )
-from ..events import CrawlAbortEvent, InstallEvent, MachineEvent
+from ..events import CrawlAbortEvent, CrawlSetupEvent, InstallEvent, MachineEvent, slow_warning_timeout
 from ..models import Plugin, Snapshot, uuid7
-from .base import BaseService
+from .base import BaseService, run_event_now
 
 _TEMPLATE_NAME_RE = re.compile(r"^\{([A-Z0-9_]+)\}$")
+
+
+async def run_install_event(
+    sender: EventBus | CrawlSetupEvent,
+    snapshot: Snapshot,
+    output_dir: Path,
+    timeout: float,
+) -> None:
+    event = sender.emit(
+        InstallEvent(
+            url=snapshot.url,
+            snapshot_id=snapshot.id,
+            output_dir=str(output_dir),
+            event_timeout=timeout,
+            event_handler_slow_timeout=slow_warning_timeout(timeout),
+        ),
+    )
+    await run_event_now(event, timeout)
 
 
 async def build_plugin_process_env(
@@ -132,23 +150,21 @@ class PluginBinariesService(BaseService):
 
     async def on_InstallEvent(self, event: InstallEvent) -> None:
         """Emit BinaryRequestEvents for this run's enabled plugins."""
-        if self.snapshot is None or self.output_dir is None:
+        if self.snapshot is None or event.snapshot_id != self.snapshot.id or event.output_dir != str(self.output_dir):
             return
-        if event.output_dir != str(self.output_dir):
-            return
-        if await self.should_abort():
-            return
+        await self.resolve(event)
 
+    async def resolve(self, sender: EventBus | CrawlSetupEvent | InstallEvent) -> None:
+        # A parser or a capture with installation disabled still needs resolved
+        # paths, but only an explicit InstallEvent may install missing packages.
+        if self.output_dir is None or await self.should_abort():
+            return
+        auto_install = isinstance(sender, InstallEvent) and self.auto_install
         current_config = await get_config(self.bus)
         current_user_config = current_config.user
         current_derived_config = current_config.derived
         request_events: list[BinaryRequestEvent] = []
-        # A phase may narrow the enabled list, but must never bring back a
-        # disabled plugin or reorder the configured binary requests.
-        selected = set(event.install_plugins) if event.install_plugins is not None else None
         for plugin in self.install_plugins:
-            if selected is not None and plugin.name not in selected:
-                continue
             if await self.should_abort():
                 break
             # Resolved *_BINARY paths are outputs of this phase, not inputs to
@@ -177,13 +193,15 @@ class PluginBinariesService(BaseService):
                 if await self.should_abort():
                     break
                 request_payload = {
-                    key: value for key, value in record.items() if key in BinaryRequestEvent.model_fields and key != "extra_context"
+                    key: value
+                    for key, value in record.items()
+                    if key in BinaryRequestEvent.model_fields and key not in {"auto_install", "extra_context"}
                 }
                 if current_user_config.ABXPKG_NO_CACHE:
                     request_payload["no_cache"] = True
                 request_event = BinaryRequestEvent(
                     **request_payload,
-                    auto_install=self.auto_install,
+                    auto_install=auto_install,
                     lib_dir=current_user_config.ABXPKG_LIB_DIR,
                     base_env=plugin_base_env,
                     dry_run=current_user_config.DRY_RUN,
@@ -204,13 +222,13 @@ class PluginBinariesService(BaseService):
             plugin_name = str(request_event.extra_context["plugin_name"])
             if plugin_name in failed_plugins:
                 continue
-            emitted_request: BaseEvent = event.emit(request_event)
+            emitted_request: BaseEvent = sender.emit(request_event)
             try:
                 completed_request = await emitted_request.now()
                 await completed_request.event_results_list(raise_if_none=False)
                 # abxpkg leaves an unavailable explicit path unresolved without
                 # raising. Only a BinaryEvent for this request confirms success.
-                if self.continue_on_binary_error and self.auto_install and not request_event.dry_run:
+                if self.continue_on_binary_error and auto_install and not request_event.dry_run:
                     resolved = await self.bus.find(BinaryEvent, child_of=request_event, past=True, future=False, name=request_event.name)
                     if resolved is None:
                         failed_plugins.add(plugin_name)

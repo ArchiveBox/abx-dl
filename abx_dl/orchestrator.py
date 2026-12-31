@@ -7,11 +7,10 @@ the entire lifecycle. Everything else is driven by services reacting to events.
 
 Full event tree for a typical run::
 
-    InstallEvent                                # dependency preflight
-    └── BinaryRequestEvent × N                  # config.json required_binaries
-
     CrawlEvent                                  # internal lifecycle root
     ├── CrawlSetupEvent                         # plugin on_CrawlSetup hooks run here
+    │   ├── InstallEvent                        # dependency preflight
+    │   │   └── BinaryRequestEvent × N          # config.json required_binaries
     │   ├── ProcessEvent  (background setup)
     │   ├── ProcessEvent  (foreground setup)
     │   │   └── ProcessCompletedEvent
@@ -74,6 +73,7 @@ Key abxbus concepts used:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from collections.abc import Awaitable, Callable, Sequence
@@ -91,7 +91,6 @@ from .events import (
     CrawlEvent,
     CrawlCompletedEvent,
     CrawlStartEvent,
-    InstallEvent,
     MachineEvent,
     SnapshotDiscoveredEvent,
     SnapshotEvent,
@@ -109,6 +108,7 @@ from .services import (
     TagService,
 )
 from .services.base import run_event_now
+from .services.binary_service import run_install_event
 
 
 def get_install_plugins(catalog: PluginCatalog) -> list[Plugin]:
@@ -186,27 +186,6 @@ async def publish_config_events(
     return events
 
 
-async def run_install_event(
-    bus: EventBus,
-    snapshot: Snapshot,
-    output_dir: Path,
-    timeout: float,
-    *,
-    install_plugins: list[str] | None = None,
-) -> None:
-    event = bus.emit(
-        InstallEvent(
-            url=snapshot.url,
-            snapshot_id=snapshot.id,
-            output_dir=str(output_dir),
-            install_plugins=install_plugins,
-            event_timeout=timeout,
-            event_handler_slow_timeout=slow_warning_timeout(timeout),
-        ),
-    )
-    await run_event_now(event, timeout)
-
-
 async def run_crawl(
     bus: EventBus,
     *,
@@ -217,57 +196,51 @@ async def run_crawl(
     derived: dict,
     snapshot_timeout: float,
     snapshot_count: int,
-    crawl_service: Callable[
-        [
-            list[Plugin],
-            list[tuple[Plugin, Hook]],
-            Callable[[list[Plugin]], Awaitable[None]],
-            Callable[[list[Plugin]], Awaitable[None]],
-        ],
-        Awaitable[Callable[..., CrawlService]],
-    ],
-    run_snapshots: Callable[[CrawlStartEvent], Awaitable[None]],
-    abort_requested: Callable[[], Awaitable[bool]],
-    services: Callable[[CrawlEvent], AbstractAsyncContextManager],
-    prepare: Callable[[], Awaitable[None]],
+    crawl_service: Callable[..., CrawlService] = CrawlService,
+    run_snapshots: Callable[[CrawlStartEvent], Awaitable[None]] | None = None,
+    abort_requested: Callable[[], Awaitable[bool]] | None = None,
+    services: Callable[[CrawlEvent], AbstractAsyncContextManager] | None = None,
+    prepare: Callable[[], Awaitable[None]] | None = None,
+    auto_install: bool = True,
 ) -> None:
     """Run a batch on an existing bus. The caller supplies admission and shared setup policy."""
-    setup_hooks = catalog.hooks("CrawlSetup")
-    setup_timeout = compute_phase_timeout(setup_hooks, config)
+    plugins = get_install_plugins(catalog)
+    install_timeout = compute_install_phase_timeout(plugins, config)
+    setup_timeout = compute_phase_timeout(get_phase_hooks(catalog, "CrawlSetup"), config)
     batch_timeout = snapshot_timeout * max(1, snapshot_count)
-    timeout = setup_timeout + batch_timeout + setup_timeout + CrawlCompletedEvent.model_fields["event_timeout"].default + 30.0
+    timeout = install_timeout + setup_timeout + batch_timeout + setup_timeout
+    if run_snapshots is not None:
+        timeout += CrawlCompletedEvent.model_fields["event_timeout"].default + 30.0
     await publish_config_events(bus, config, derived)
-    plugins = get_install_plugins(catalog) if catalog else []
-    if catalog:
-        PluginBinaryEnvService(bus, catalog=catalog)
-        PluginBinariesService(
-            bus,
-            catalog=catalog,
-            auto_install=True,
-            install_plugins=plugins,
-            output_dir=output_dir,
-            snapshot=snapshot,
-            abort_requested=abort_requested,
-            continue_on_binary_error=True,
-        )
-
-    async def install(selected: list[Plugin]) -> None:
-        if catalog:
-            timeout = compute_install_phase_timeout(selected, config)
-            await run_install_event(bus, snapshot, output_dir, timeout, install_plugins=[plugin.name for plugin in selected])
-
-    async def finish_setup(selected: list[Plugin]) -> None:
-        await install(selected)
-        await prepare()
-
-    service = await crawl_service(plugins, setup_hooks, install, finish_setup)
-    service(bus, url=snapshot.url, snapshot=snapshot, output_dir=output_dir, catalog=catalog, abort_requested=abort_requested)
+    PluginBinaryEnvService(bus, catalog=catalog)
+    binaries = PluginBinariesService(
+        bus,
+        catalog=catalog,
+        auto_install=auto_install,
+        install_plugins=plugins,
+        output_dir=output_dir,
+        snapshot=snapshot,
+        abort_requested=abort_requested,
+        continue_on_binary_error=True,
+    )
+    crawl_service(
+        bus,
+        url=snapshot.url,
+        snapshot=snapshot,
+        output_dir=output_dir,
+        catalog=catalog,
+        abort_requested=abort_requested,
+        binaries=binaries,
+        install_timeout=install_timeout,
+        setup_timeout=setup_timeout,
+        prepare=prepare,
+    )
     CrawlLifecycleService(
         bus,
         url=snapshot.url,
         snapshot=snapshot,
         output_dir=output_dir,
-        crawl_setup_phase_timeout=setup_timeout,
+        crawl_setup_phase_timeout=install_timeout + setup_timeout,
         snapshot_phase_timeout=batch_timeout,
         crawl_cleanup_phase_timeout=setup_timeout,
         abort_requested=abort_requested,
@@ -280,7 +253,7 @@ async def run_crawl(
         event_timeout=timeout,
         event_handler_slow_timeout=slow_warning_timeout(timeout),
     )
-    async with services(event):
+    async with services(event) if services else nullcontext():
         await run_event_now(bus.emit(event))
 
 
@@ -317,7 +290,7 @@ async def install_plugins(
         _claim_fresh_bus(bus, "install_plugins")
         snapshot = Snapshot(url="")
         PluginBinaryEnvService(bus, catalog=catalog)
-        BinaryService(bus, auto_install=True)
+        BinaryService(bus, auto_install=False)
         PluginBinariesService(
             bus,
             catalog=catalog,
@@ -346,7 +319,6 @@ async def parse_input(
     config: dict[str, Any] | None = None,
     derived_config: dict[str, Any] | None = None,
     runtime: str = "abx-dl",
-    auto_install: bool = True,
     bus: EventBus | None = None,
     emit_jsonl: bool = False,
     env_filter: Callable[[dict[str, str]], dict[str, str]] | None = None,
@@ -385,11 +357,12 @@ async def parse_input(
     _claim_fresh_bus(bus, "parse_input")
 
     PluginBinaryEnvService(bus, catalog=parser_catalog)
-    BinaryService(bus, auto_install=auto_install)
-    PluginBinariesService(
+    # Parsing happens before a capture exists. Use installed tools only.
+    BinaryService(bus, auto_install=False)
+    binaries = PluginBinariesService(
         bus,
         catalog=parser_catalog,
-        auto_install=auto_install,
+        auto_install=False,
         install_plugins=get_install_plugins(parser_catalog),
         output_dir=output_dir,
         snapshot=snapshot,
@@ -411,7 +384,8 @@ async def parse_input(
     await publish_config_events(bus, user_config, derived_config)
 
     try:
-        await run_install_event(bus, snapshot, output_dir, install_timeout)
+        async with asyncio.timeout(install_timeout):
+            await binaries.resolve(bus)
         await bus.wait_until_idle()
 
         snapshot_event = bus.emit(
@@ -547,7 +521,7 @@ async def download(
 
     1. Discovers and sorts hooks from selected plugins
     2. Wires up all services on the bus
-    3. Emits InstallEvent for dependency preflight, then CrawlEvent for the
+    3. Emits CrawlEvent, including dependency preflight during setup, for the
        CrawlSetup → CrawlStart → Snapshot →
        SnapshotCleanup → CrawlCleanup sequence
     4. Leaves all result collection to bus subscribers attached during setup
@@ -612,17 +586,7 @@ async def download(
     # Keep the owning snapshot as the first line of index.jsonl.
     write_jsonl(index_path, snapshot, also_print=emit_jsonl)
 
-    PluginBinaryEnvService(bus, catalog=catalog)
-    BinaryService(bus, auto_install=auto_install)
-    PluginBinariesService(
-        bus,
-        catalog=catalog,
-        auto_install=auto_install,
-        install_plugins=get_install_plugins(catalog),
-        output_dir=output_dir,
-        snapshot=snapshot,
-        continue_on_binary_error=True,
-    )
+    BinaryService(bus, auto_install=False)
     process_service = ProcessService(
         bus,
         emit_jsonl=emit_jsonl,
@@ -636,7 +600,6 @@ async def download(
         on_process_service_created(process_service)
     ArchiveResultService(bus, emit_jsonl=emit_jsonl, catalog=catalog)
     TagService(bus)
-    CrawlService(bus, url=url, snapshot=snapshot, output_dir=output_dir, catalog=catalog)
     SnapshotService(
         bus,
         url=url,
@@ -648,31 +611,18 @@ async def download(
         snapshot_cleanup_phase_timeout=snapshot_cleanup_phase_timeout,
         emit_jsonl=emit_jsonl,
     )
-    CrawlLifecycleService(
-        bus,
-        url=url,
-        snapshot=snapshot,
-        output_dir=output_dir,
-        crawl_setup_phase_timeout=crawl_setup_phase_timeout,
-        snapshot_phase_timeout=snapshot_phase_timeout,
-        crawl_cleanup_phase_timeout=crawl_cleanup_phase_timeout,
-    )
-    await publish_config_events(bus, user_config, derived_config)
-
     try:
-        await run_install_event(bus, snapshot, output_dir, install_phase_timeout)
-        await bus.wait_until_idle()
-        crawl_event_timeout = crawl_setup_phase_timeout + snapshot_phase_timeout + crawl_cleanup_phase_timeout
-        crawl_event = CrawlEvent(
-            url=url,
-            snapshot_id=snapshot.id,
-            output_dir=str(output_dir),
-            event_timeout=crawl_event_timeout,
-            event_handler_slow_timeout=slow_warning_timeout(crawl_event_timeout),
+        await run_crawl(
+            bus,
+            snapshot=snapshot,
+            output_dir=output_dir,
+            catalog=catalog,
+            config=user_config,
+            derived=runtime_config.derived,
+            snapshot_timeout=snapshot_phase_timeout,
+            snapshot_count=1,
+            auto_install=auto_install,
         )
-        emitted_crawl_event = bus.emit(crawl_event)
-        await emitted_crawl_event.now()
-        await emitted_crawl_event.event_results_list()
     finally:
         if owns_bus:
             await bus.wait_until_idle()

@@ -114,14 +114,14 @@ class CrawlLifecycleService(BaseService):
                 for fact in self.bus.event_history.values():
                     if isinstance(fact, (BinaryEvent, MachineEvent)):
                         retained.enter_context(self.bus.event_history.retain(fact))
-                await self._run_root_crawl_event(event)
+                await self._run_root_crawl_event(event, retained)
         finally:
             self._active_crawl_event_ids.discard(event.event_id)
             self._completed_crawl_event_ids.add(event.event_id)
             self._failed_snapshots.pop(event.event_id, None)
             self._failed_setup_hooks.pop(event.event_id, None)
 
-    async def _run_root_crawl_event(self, event: CrawlEvent) -> None:
+    async def _run_root_crawl_event(self, event: CrawlEvent, retained: ExitStack) -> None:
         failure: BaseException | None = None
         try:
             if not await self.should_abort():
@@ -137,6 +137,11 @@ class CrawlLifecycleService(BaseService):
                     ),
                     self.crawl_setup_phase_timeout,
                 )
+                # Setup now resolves the binaries. Keep its provider environments
+                # and derived paths through the last snapshot and cleanup.
+                for fact in self.bus.event_history.values():
+                    if isinstance(fact, (BinaryEvent, MachineEvent)) and self.bus.event_is_child_of(fact, event):
+                        retained.enter_context(self.bus.event_history.retain(fact))
             if not await self.should_abort():
                 await run_event_now(
                     event.emit(

@@ -894,6 +894,9 @@ class ProcessService(BaseService):
             return None
         if self.env_filter is not None:
             event.env = self.env_filter(event.env)
+        # Setup owns installation. A cold shebang still goes through the
+        # launcher, which must use the same lookup-only policy as a warm one.
+        event.env["ABXPKG_NO_INSTALL"] = "1"
         plugin_output_dir = Path(event.output_dir)
         # ProcessService guarantees the dir for direct and scheduled hooks, even
         # one removed mid-run. Remote mounts can synchronously upload a directory

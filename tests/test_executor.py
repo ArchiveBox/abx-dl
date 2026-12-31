@@ -355,6 +355,14 @@ def _run_download(*args, **kwargs):
     return results
 
 
+async def _install_plugins(catalog: PluginCatalog, config: dict, output_dir: Path) -> None:
+    install_bus = create_bus(total_timeout=300.0, name=f"test_crawl_setup_install_{uuid4().hex[:8]}")
+    try:
+        await install_plugins(catalog, config=config, output_dir=output_dir, emit_jsonl=False, bus=install_bus)
+    finally:
+        await install_bus.destroy(clear=False)
+
+
 async def _run_crawl_setup_hooks(
     *,
     bus,
@@ -365,11 +373,7 @@ async def _run_crawl_setup_hooks(
 ) -> tuple[CrawlEvent, Snapshot]:
     """Attach only the plugin crawl-hook suite and emit its setup phase."""
     config = {**get_explicit_user_env(), **dict(config_overrides or {}), "ABX_RUNTIME": "abx-dl"}
-    install_bus = create_bus(total_timeout=300.0, name=f"test_crawl_setup_install_{uuid4().hex[:8]}")
-    try:
-        await install_plugins(catalog, config=config, output_dir=output_dir, emit_jsonl=False, bus=install_bus)
-    finally:
-        await install_bus.destroy(clear=False)
+    await _install_plugins(catalog, config, output_dir)
     snapshot = Snapshot(url=url)
     PluginBinaryEnvService(bus, catalog=catalog)
     BinaryService(bus, auto_install=True)
@@ -1525,10 +1529,10 @@ def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_pat
         selected["twocaptcha"] = {"on_Snapshot__14_twocaptcha.daemon.bg"}
     bus = create_bus(total_timeout=20.0, name=f"selected_snapshot_hooks_{tmp_path.name}")
     ProcessService(bus, emit_jsonl=False, interactive_tty=False)
-    snapshot = Snapshot(url="https://example.com", id="snap-123")
+    snapshot = Snapshot(url="https://www.djangoproject.com/start/", id="snap-123")
     SnapshotService(
         bus,
-        url="https://example.com",
+        url=snapshot.url,
         snapshot=snapshot,
         output_dir=tmp_path / "run",
         catalog=catalog,
@@ -1537,7 +1541,10 @@ def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_pat
         selected_hooks_by_plugin=selected,
     )
 
-    async def run() -> list[ProcessEvent]:
+    async def run() -> tuple[list[ProcessEvent], dict[str, ProcessCompletedEvent]]:
+        # Both scripts declare the Chrome dependencies. This test dispatches a
+        # snapshot directly, bypassing the usual crawl setup installation.
+        await _install_plugins(catalog.select([plugin.name]), get_explicit_user_env(), tmp_path / "run")
         await bus.emit(MachineEvent(config={"CHROME_TIMEOUT": 5}, config_type="user")).now()
         crawl_start_event = CrawlStartEvent(url=snapshot.url, snapshot_id=snapshot.id, output_dir=str(tmp_path / "run"))
         root_event = SnapshotEvent(
@@ -1549,14 +1556,32 @@ def test_snapshot_service_selected_hooks_by_plugin_runs_only_named_hooks(tmp_pat
         await bus.emit(crawl_start_event).now()
         await bus.emit(root_event).now()
         await bus.wait_until_idle()
-        return await bus.filter(ProcessEvent, child_of=root_event, past=True, future=False)
+        await root_event.event_results_list()
+        started = await bus.filter(ProcessEvent, child_of=root_event, past=True, future=False)
+        completed = await bus.filter(ProcessCompletedEvent, child_of=root_event, past=True, future=False)
+        return started, {event.hook_name: event for event in completed}
 
-    process_events = sorted(asyncio.run(run()), key=lambda event: event.event_created_at)
+    process_events, completed = asyncio.run(run())
+    process_events.sort(key=lambda event: event.event_created_at)
     expected = ["on_Snapshot__14_twocaptcha.daemon.bg", selected_hook.name] if observer else [selected_hook.name]
     assert [event.hook_name for event in process_events] == expected
     assert process_events[-1].timeout == (95 if observer else 5)
     assert process_events[-1].env["CHROME_TIMEOUT"] == "5"
     assert {event.hook_name for event in process_events}.isdisjoint(hook.name for hook in plugin.hooks if hook != selected_hook)
+
+    # A process can start and exit in the shebang before reaching either hook.
+    # Navigation runs without a browser because session setup was excluded.
+    assert set(completed) == set(expected)
+    navigation = completed[selected_hook.name]
+    assert navigation.exit_code == 1
+    assert navigation.stdout, navigation.stderr
+    assert "No Chrome session found" in json.loads(navigation.stdout)["output_str"]
+    if observer:
+        daemon = completed["on_Snapshot__14_twocaptcha.daemon.bg"]
+        assert daemon.exit_code == 0
+        result = json.loads(daemon.stdout)
+        assert result["status"] == "skipped"
+        assert result["output_str"] == "TWOCAPTCHA_API_KEY=None"
 
 
 @pytest.mark.parametrize("disabled", [{"PARSE_RSS_URLS_ENABLED": False}, {"USE_PARSE_RSS_URLS": "false"}])
@@ -3463,7 +3488,6 @@ def test_parse_input_runs_only_opted_in_real_hooks_and_writes_durable_source(tmp
             "First https://example.com/one then https://example.net/two\n",
             selected,
             output_dir,
-            auto_install=False,
         ),
     )
 
@@ -3510,9 +3534,9 @@ def test_parse_input_rejects_reusing_a_bus(tmp_path: Path) -> None:
     async def run() -> None:
         bus = create_bus(total_timeout=60.0, name=f"single_parse_bus_{tmp_path.name}")
         selected = PluginCatalog.discover().select(["parse_txt_urls"])
-        await parse_input("https://example.com/one\n", selected, tmp_path / "first", auto_install=False, bus=bus)
+        await parse_input("https://example.com/one\n", selected, tmp_path / "first", bus=bus)
         with pytest.raises(RuntimeError, match="create a fresh EventBus"):
-            await parse_input("https://example.net/two\n", selected, tmp_path / "second", auto_install=False, bus=bus)
+            await parse_input("https://example.net/two\n", selected, tmp_path / "second", bus=bus)
 
     asyncio.run(run())
 
@@ -3528,7 +3552,7 @@ def test_parse_input_preserves_jsonl_parser_metadata_at_depth_zero(tmp_path: Pat
         },
     )
 
-    snapshots = asyncio.run(parse_input(source, selected, tmp_path / "jsonl", auto_install=False))
+    snapshots = asyncio.run(parse_input(source, selected, tmp_path / "jsonl"))
 
     assert len(snapshots) == 1
     snapshot = snapshots[0]

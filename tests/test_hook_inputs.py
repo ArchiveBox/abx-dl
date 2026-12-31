@@ -14,31 +14,40 @@ from abx_dl.orchestrator import create_bus, download
 
 @pytest.mark.parametrize("filter_env", [False, True])
 def test_import_hook_environment_projection_is_optional_and_does_not_mutate_parent(tmp_path: Path, filter_env: bool):
-    from abx_dl.events import ProcessStartedEvent
+    from abxpkg.binary_service import BinaryRequestEvent
+    from abx_dl.events import InstallEvent, ProcessStartedEvent
     from abx_dl.orchestrator import parse_input
 
     os.environ["ABX_TEST_PARENT_ONLY"] = "parent-value"
     os.environ["ABX_TEST_TOOL_SETTING"] = "tool-value"
-    catalog = PluginCatalog.discover().select(["parse_txt_urls"])
+    catalog = PluginCatalog.discover().select(["parse_txt_urls", "parse_rss_urls"])
     bus = create_bus(name=f"import_env_projection_{filter_env}", total_timeout=60)
     started = []
     bus.on(ProcessStartedEvent, lambda event: started.append(event))
     source = "https://example.com/real-import"
+    lib_dir = tmp_path / "parser-lib"
+    os.environ["ABXPKG_LIB_DIR"] = str(lib_dir)
     snapshots = asyncio.run(
         parse_input(
             source,
             catalog,
             tmp_path / "import",
-            auto_install=False,
             bus=bus,
             env_filter=(lambda env: {key: value for key, value in env.items() if key != "ABX_TEST_PARENT_ONLY"}) if filter_env else None,
         ),
     )
     assert [snapshot.url for snapshot in snapshots] == [source]
     assert (tmp_path / "import/staticfile/stdin.txt").read_text() == source
-    assert started
+    requests = [event for event in bus.event_history.values() if isinstance(event, BinaryRequestEvent)]
+    assert not any(isinstance(event, InstallEvent) for event in bus.event_history.values())
+    assert any(event.name == "feedparser" for event in requests)
+    assert all(event.auto_install is False for event in requests)
+    # A cold shebang would otherwise install the parser outside capture setup.
+    assert not list(lib_dir.glob("uv/packages/*"))
+    assert {event.plugin_name for event in started} == {"parse_rss_urls", "parse_txt_urls"}
     for event in started:
         assert event.env["ABX_TEST_TOOL_SETTING"] == "tool-value"
+        assert event.env["ABXPKG_NO_INSTALL"] == "1"
         assert ("ABX_TEST_PARENT_ONLY" in event.env) is not filter_env
     assert os.environ["ABX_TEST_PARENT_ONLY"] == "parent-value"
 

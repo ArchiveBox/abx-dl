@@ -31,8 +31,7 @@ def test_install_phase_timeout_uses_largest_sequential_binary_lane_budget() -> N
     )
 
 
-@pytest.mark.parametrize("split", [False, True])
-def test_install_event_resolves_plugin_binaries_through_abxpkg(tmp_path: Path, split: bool) -> None:
+def test_install_event_resolves_plugin_binaries_through_abxpkg(tmp_path: Path) -> None:
     plugins = PluginCatalog.discover()
     selected = {name: plugins[name] for name in ("git", "wget")}
     snapshot = Snapshot(url="")
@@ -48,7 +47,7 @@ def test_install_event_resolves_plugin_binaries_through_abxpkg(tmp_path: Path, s
         snapshot=snapshot,
     )
     PluginBinaryEnvService(bus, catalog=PluginCatalog(selected))
-    BinaryService(bus, auto_install=True)
+    BinaryService(bus, auto_install=False)
     request_events: list[BinaryRequestEvent] = []
     binary_events: list[BinaryEvent] = []
     machine_events: list[MachineEvent] = []
@@ -76,14 +75,10 @@ def test_install_event_resolves_plugin_binaries_through_abxpkg(tmp_path: Path, s
                 config_type="user",
             ),
         ).now()
-        # Both batches use the same service. An empty phase between them
-        # must not repeat the first batch or install the second one early.
-        phases = [list(selected)[:1], [], list(selected)[1:]] if split else [None]
-        for names in phases:
-            offset = len(request_events)
-            await run_install_event(bus, snapshot, run_dir, 60.0, install_plugins=names)
-            requested = [event.extra_context["plugin_name"] for event in request_events[offset:]]
-            assert requested == (list(selected) if names is None else names)
+        await run_install_event(bus, snapshot, run_dir, 60.0)
+        assert [event.extra_context["plugin_name"] for event in request_events] == list(selected)
+        assert all(event.auto_install for event in request_events)
+        assert len(await bus.filter(InstallEvent, past=True, future=False)) == 1
         await bus.wait_until_idle()
 
     asyncio.run(run())
@@ -143,7 +138,7 @@ def test_install_event_resolves_plugin_binaries_in_config_order(tmp_path: Path) 
         snapshot=snapshot,
     )
     PluginBinaryEnvService(bus, catalog=PluginCatalog(plugins))
-    BinaryService(bus, auto_install=True)
+    BinaryService(bus, auto_install=False)
     events_seen: list[tuple[str, str]] = []
 
     async def on_BinaryRequestEvent(event: BinaryRequestEvent) -> None:
@@ -213,7 +208,7 @@ def test_install_event_does_not_feed_derived_binary_paths_back_into_requests(tmp
         snapshot=snapshot,
     )
     PluginBinaryEnvService(bus, catalog=PluginCatalog({plugin.name: plugin}))
-    BinaryService(bus, auto_install=True)
+    BinaryService(bus, auto_install=False)
     request_events: list[BinaryRequestEvent] = []
 
     async def on_BinaryRequestEvent(event: BinaryRequestEvent) -> None:
@@ -415,7 +410,7 @@ def test_install_event_revalidates_derived_binary_requests_for_persistence(tmp_p
         snapshot=snapshot,
     )
     PluginBinaryEnvService(bus, catalog=PluginCatalog({"wget": plugin}))
-    BinaryService(bus, auto_install=True)
+    BinaryService(bus, auto_install=False)
     request_events: list[BinaryRequestEvent] = []
     binary_events: list[BinaryEvent] = []
 
@@ -549,7 +544,7 @@ def test_chromewebstore_install_preflight_uses_shared_cache_without_persona_dupl
         snapshot=snapshot,
     )
     PluginBinaryEnvService(bus, catalog=PluginCatalog({"archivewebpage": plugin}))
-    BinaryService(bus, auto_install=True)
+    BinaryService(bus, auto_install=False)
     binary_events: list[BinaryEvent] = []
 
     async def on_BinaryEvent(event: BinaryEvent) -> None:
@@ -591,3 +586,35 @@ def test_chromewebstore_install_preflight_uses_shared_cache_without_persona_dupl
     assert manifest_path.exists()
     assert json.loads(manifest_path.read_text())["version"] == archivewebpage_events[-1].version
     assert not (personas_dir / "Default" / "chrome_extensions").exists()
+
+
+@pytest.mark.parametrize("auto_install", [True, False])
+def test_download_resolves_dependencies_once_during_setup(httpserver, tmp_path: Path, auto_install: bool) -> None:
+    from abx_dl.events import CrawlEvent, CrawlSetupEvent, CrawlStartEvent, ProcessEvent
+    from abx_dl.orchestrator import download
+
+    httpserver.expect_request("/").respond_with_data("<title>ArchiveBox</title>", content_type="text/html")
+    url = httpserver.url_for("/")
+    catalog = PluginCatalog.discover().select(["wget"])
+    bus = create_bus(name=f"download_setup_{tmp_path.name}")
+    output_dir = tmp_path / "run"
+    asyncio.run(download(url, catalog, output_dir, bus=bus, auto_install=auto_install, emit_jsonl=False))
+
+    history = list(bus.event_history.values())
+    [crawl] = [event for event in history if isinstance(event, CrawlEvent)]
+    [setup] = [event for event in history if isinstance(event, CrawlSetupEvent)]
+    installs = [event for event in history if isinstance(event, InstallEvent)]
+    [start] = [event for event in history if isinstance(event, CrawlStartEvent)]
+    assert setup.event_parent_id == start.event_parent_id == crawl.event_id
+    if auto_install:
+        [install] = installs
+        assert install.event_parent_id == setup.event_id
+    else:
+        assert not installs
+    parent = installs[0] if auto_install else setup
+    requests = [event for event in history if isinstance(event, BinaryRequestEvent)]
+    assert any(event.name == "wget" for event in requests)
+    assert all(event.event_parent_id == parent.event_id and event.auto_install is auto_install for event in requests)
+    hooks = [event for event in history if isinstance(event, ProcessEvent)]
+    assert hooks and history.index(parent) < history.index(requests[0]) < history.index(start) < history.index(hooks[0])
+    assert any(path.read_bytes().startswith(b"<title>ArchiveBox</title>") for path in (output_dir / "wget").rglob("*.html"))
