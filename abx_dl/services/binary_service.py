@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Awaitable, Callable
-from inspect import isawaitable
 from pathlib import Path
 from typing import ClassVar
 
@@ -26,7 +24,7 @@ from ..config import (
 )
 from ..events import CrawlAbortEvent, CrawlSetupEvent, InstallEvent, MachineEvent, slow_warning_timeout
 from ..models import Plugin, Snapshot, uuid7
-from .base import BaseService, run_event_now
+from .base import BaseService
 
 _TEMPLATE_NAME_RE = re.compile(r"^\{([A-Z0-9_]+)\}$")
 
@@ -46,7 +44,8 @@ async def run_install_event(
             event_handler_slow_timeout=slow_warning_timeout(timeout),
         ),
     )
-    await run_event_now(event, timeout)
+    await event.now()
+    await event.event_results_list()
 
 
 async def build_plugin_process_env(
@@ -117,7 +116,6 @@ class PluginBinariesService(BaseService):
         install_plugins: list[Plugin] | None = None,
         output_dir: Path | None = None,
         snapshot: Snapshot | None = None,
-        abort_requested: Callable[[], bool | Awaitable[bool]] | None = None,
         continue_on_binary_error: bool = False,
     ):
         self.auto_install = auto_install
@@ -125,28 +123,14 @@ class PluginBinariesService(BaseService):
         self.install_plugins = install_plugins or []
         self.output_dir = output_dir
         self.snapshot = snapshot
-        self.abort_requested = False
-        self.abort_requested_callback = abort_requested
+        self._abort: CrawlAbortEvent | None = None
         self.continue_on_binary_error = continue_on_binary_error
         super().__init__(bus)
         self.bus.on(InstallEvent, self.on_InstallEvent)
         self.bus.on(CrawlAbortEvent, self.on_CrawlAbortEvent)
 
-    async def should_abort(self) -> bool:
-        if self.abort_requested:
-            return True
-        if self.abort_requested_callback is None:
-            return False
-        callback_result = self.abort_requested_callback()
-        if isawaitable(callback_result):
-            callback_result = await callback_result
-        if bool(callback_result):
-            self.abort_requested = True
-            return True
-        return False
-
     async def on_CrawlAbortEvent(self, event: CrawlAbortEvent) -> None:
-        self.abort_requested = True
+        self._abort = event
 
     async def on_InstallEvent(self, event: InstallEvent) -> None:
         """Emit BinaryRequestEvents for this run's enabled plugins."""
@@ -157,7 +141,7 @@ class PluginBinariesService(BaseService):
     async def resolve(self, sender: EventBus | CrawlSetupEvent | InstallEvent) -> None:
         # A parser or a capture with installation disabled still needs resolved
         # paths, but only an explicit InstallEvent may install missing packages.
-        if self.output_dir is None or await self.should_abort():
+        if self.output_dir is None or self._abort is not None:
             return
         auto_install = isinstance(sender, InstallEvent) and self.auto_install
         current_config = await get_config(self.bus)
@@ -165,7 +149,7 @@ class PluginBinariesService(BaseService):
         current_derived_config = current_config.derived
         request_events: list[BinaryRequestEvent] = []
         for plugin in self.install_plugins:
-            if await self.should_abort():
+            if self._abort is not None:
                 break
             # Resolved *_BINARY paths are outputs of this phase, not inputs to
             # it. Feeding process-local derived values back into base_env makes
@@ -190,7 +174,7 @@ class PluginBinariesService(BaseService):
                 derived_overrides=current_derived_config,
                 run_output_dir=self.output_dir,
             ):
-                if await self.should_abort():
+                if self._abort is not None:
                     break
                 request_payload = {
                     key: value
@@ -214,7 +198,7 @@ class PluginBinariesService(BaseService):
                     },
                 )
                 request_events.append(request_event)
-            if await self.should_abort():
+            if self._abort is not None:
                 break
 
         failed_plugins: set[str] = set()

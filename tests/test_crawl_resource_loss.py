@@ -79,7 +79,7 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
         for index in range(2):
             # Embedders already consult the owner's admission signal. A failed
             # required resource must reach that boundary before another URL.
-            if await lifecycle.should_abort():
+            if lifecycle.abort_requested:
                 break
             snapshot = Snapshot(url=httpserver.url_for(f"/{index}"))
             snapshot_dir = output_dir / str(index)
@@ -128,8 +128,8 @@ def test_required_crawl_browser_loss_stops_new_snapshot_admission(
         crawl_setup_phase_timeout=60.0,
         snapshot_phase_timeout=60.0,
         crawl_cleanup_phase_timeout=60.0,
-        run_snapshots=run_snapshots,
     )
+    bus.on(CrawlStartEvent, run_snapshots)
 
     async def lose_owned_browser(attempt: SnapshotEvent | None = None) -> None:
         # A real navigation can start only after the shared browser published

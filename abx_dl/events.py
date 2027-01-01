@@ -112,7 +112,7 @@ class CrawlStartEvent(BaseEvent):
     """Phase: crawl setup finished, start the actual crawl (snapshot extraction).
 
     Emitted by CrawlLifecycleService after CrawlSetupEvent completes.
-    CrawlLifecycleService emits SnapshotEvent for standalone execution.
+    SnapshotService emits SnapshotEvent for standalone execution.
     """
 
     url: str
@@ -162,6 +162,12 @@ class CrawlAbortEvent(BaseEvent):
     event_handler_concurrency: EventHandlerConcurrencyMode | None = EventHandlerConcurrencyMode.PARALLEL
     event_timeout: float | None = 60.0
 
+    @property
+    def interrupted(self) -> bool:
+        # User abort and a failed resource both produce terminal records.
+        # A displaced worker leaves publication to its successor.
+        return not self.user_initiated and not self.error
+
 
 class CrawlResumeAndRetryEvent(BaseEvent):
     """Resume the crawl by retrying the hook that was interrupted."""
@@ -181,8 +187,7 @@ class CrawlResumeAndSkipEvent(BaseEvent):
 class SnapshotEvent(BaseEvent):
     """Phase: run all on_Snapshot hooks (extraction + discovery).
 
-    Emitted by CrawlLifecycleService as a child of
-    CrawlStartEvent. Per-hook handlers are registered on this event.
+    The scheduler emits one request per admitted URL. Per-hook handlers run on this event.
 
     Hook-emitted ``{"type": "Snapshot", ...}`` JSONL records become
     SnapshotDiscoveredEvent facts instead. Discovery cannot accidentally

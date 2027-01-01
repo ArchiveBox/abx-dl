@@ -1,8 +1,6 @@
 """Shared crawl lifecycle event sequencing."""
 
-from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
-from inspect import isawaitable
 from pathlib import Path
 from typing import ClassVar
 import traceback
@@ -25,7 +23,7 @@ from ..events import (
     slow_warning_timeout,
 )
 from ..models import Snapshot
-from .base import BaseService, run_event_now
+from .base import BaseService
 
 
 class SnapshotAttemptError(RuntimeError):
@@ -33,12 +31,11 @@ class SnapshotAttemptError(RuntimeError):
 
 
 class CrawlLifecycleService(BaseService):
-    """Own crawl phases; embedders may supply only the snapshot work scheduler."""
+    """Run setup, start, cleanup and completion on the same crawl bus."""
 
     LISTENS_TO: ClassVar[list[type[BaseEvent]]] = [
         CrawlEvent,
         CrawlAbortEvent,
-        CrawlStartEvent,
         ProcessCompletedEvent,
         SnapshotCompletedEvent,
     ]
@@ -47,7 +44,6 @@ class CrawlLifecycleService(BaseService):
         CrawlStartEvent,
         CrawlCleanupEvent,
         CrawlCompletedEvent,
-        SnapshotEvent,
     ]
 
     def __init__(
@@ -60,8 +56,6 @@ class CrawlLifecycleService(BaseService):
         crawl_setup_phase_timeout: float = 300.0,
         snapshot_phase_timeout: float = 300.0,
         crawl_cleanup_phase_timeout: float = 300.0,
-        abort_requested: Callable[[], bool | Awaitable[bool]] | None = None,
-        run_snapshots: Callable[[CrawlStartEvent], Awaitable[None]] | None = None,
     ) -> None:
         self.url = url
         self.snapshot = snapshot
@@ -69,11 +63,7 @@ class CrawlLifecycleService(BaseService):
         self.crawl_setup_phase_timeout = crawl_setup_phase_timeout
         self.snapshot_phase_timeout = snapshot_phase_timeout
         self.crawl_cleanup_phase_timeout = crawl_cleanup_phase_timeout
-        self.abort_requested = False
-        self.abort_error = ""
-        self.abort_requested_callback = abort_requested
-        self.run_snapshots = run_snapshots
-        self._execution_interrupted = False
+        self._abort: CrawlAbortEvent | None = None
         self._active_crawl_event_ids: set[str] = set()
         self._completed_crawl_event_ids: set[str] = set()
         self._failed_snapshots: dict[str, dict[str, str]] = {}
@@ -81,22 +71,12 @@ class CrawlLifecycleService(BaseService):
         super().__init__(bus)
         self.bus.on(CrawlEvent, self.on_CrawlEvent)
         self.bus.on(CrawlAbortEvent, self.on_CrawlAbortEvent)
-        self.bus.on(CrawlStartEvent, self.on_CrawlStartEvent)
         self.bus.on(ProcessCompletedEvent, self.on_ProcessCompletedEvent)
         self.bus.on(SnapshotCompletedEvent, self.on_SnapshotCompletedEvent)
 
-    async def should_abort(self) -> bool:
-        if self.abort_requested:
-            return True
-        if self.abort_requested_callback is None:
-            return False
-        callback_result = self.abort_requested_callback()
-        if isawaitable(callback_result):
-            callback_result = await callback_result
-        if bool(callback_result):
-            self.abort_requested = True
-            return True
-        return False
+    @property
+    def abort_requested(self) -> bool:
+        return self._abort is not None
 
     async def on_CrawlEvent(self, event: CrawlEvent) -> None:
         if event.output_dir != str(self.output_dir) or event.snapshot_id != self.snapshot.id:
@@ -124,44 +104,40 @@ class CrawlLifecycleService(BaseService):
     async def _run_root_crawl_event(self, event: CrawlEvent, retained: ExitStack) -> None:
         failure: BaseException | None = None
         try:
-            if not await self.should_abort():
-                await run_event_now(
-                    event.emit(
-                        CrawlSetupEvent(
-                            url=self.url,
-                            snapshot_id=self.snapshot.id,
-                            output_dir=str(self.output_dir),
-                            event_timeout=self.crawl_setup_phase_timeout,
-                            event_handler_slow_timeout=slow_warning_timeout(self.crawl_setup_phase_timeout),
-                        ),
+            if not self.abort_requested:
+                setup = await event.emit(
+                    CrawlSetupEvent(
+                        url=self.url,
+                        snapshot_id=self.snapshot.id,
+                        output_dir=str(self.output_dir),
+                        event_timeout=self.crawl_setup_phase_timeout,
+                        event_handler_slow_timeout=slow_warning_timeout(self.crawl_setup_phase_timeout),
                     ),
-                    self.crawl_setup_phase_timeout,
-                )
+                ).now()
+                await setup.event_results_list()
                 # Setup now resolves the binaries. Keep its provider environments
                 # and derived paths through the last snapshot and cleanup.
                 for fact in self.bus.event_history.values():
                     if isinstance(fact, (BinaryEvent, MachineEvent)) and self.bus.event_is_child_of(fact, event):
                         retained.enter_context(self.bus.event_history.retain(fact))
-            if not await self.should_abort():
-                await run_event_now(
-                    event.emit(
-                        CrawlStartEvent(
-                            url=self.url,
-                            snapshot_id=self.snapshot.id,
-                            output_dir=str(self.output_dir),
-                            event_timeout=self.snapshot_phase_timeout,
-                            event_handler_slow_timeout=slow_warning_timeout(self.snapshot_phase_timeout),
-                        ),
+            if not self.abort_requested:
+                start = await event.emit(
+                    CrawlStartEvent(
+                        url=self.url,
+                        snapshot_id=self.snapshot.id,
+                        output_dir=str(self.output_dir),
+                        event_timeout=self.snapshot_phase_timeout,
+                        event_handler_slow_timeout=slow_warning_timeout(self.snapshot_phase_timeout),
                     ),
-                    self.snapshot_phase_timeout,
-                )
+                ).now()
+                await start.event_results_list()
         except BaseException as phase_error:
             failure = phase_error
-        if self.abort_error:
+        if self._abort and self._abort.error:
             if failure is None:
-                failure = RuntimeError(self.abort_error)
+                failure = RuntimeError(self._abort.error)
             else:
-                failure.add_note(self.abort_error)
+                failure.add_note(self._abort.error)
         try:
             await self._run_cleanup(event)
         except BaseException as cleanup_error:
@@ -175,7 +151,7 @@ class CrawlLifecycleService(BaseService):
             raise failure
         # A takeover relinquishes execution to another owner. Explicit user
         # abort still finishes this crawl's lifecycle after resources stop.
-        if self._execution_interrupted:
+        if self._abort and self._abort.interrupted:
             return
         started = await self.bus.filter(ProcessStartedEvent, child_of=event, past=True, future=False)
         if any(process.subprocess.returncode is None for process in started):
@@ -207,17 +183,15 @@ class CrawlLifecycleService(BaseService):
         # succeeded or that an embedder's queue is empty. Persist its failure
         # before surfacing the original exception to the CLI caller.
         try:
-            await run_event_now(
-                event.emit(
-                    CrawlCompletedEvent(
-                        url=self.url,
-                        snapshot_id=self.snapshot.id,
-                        output_dir=str(self.output_dir),
-                        error="".join(traceback.format_exception(failure)) if failure is not None else "",
-                    ),
+            completed = await event.emit(
+                CrawlCompletedEvent(
+                    url=self.url,
+                    snapshot_id=self.snapshot.id,
+                    output_dir=str(self.output_dir),
+                    error="".join(traceback.format_exception(failure)) if failure is not None else "",
                 ),
-                CrawlCompletedEvent.model_fields["event_timeout"].default,
-            )
+            ).now()
+            await completed.event_results_list()
         except Exception as completion_error:
             if failure is not None:
                 failure.add_note(f"Crawl completion also failed: {completion_error}")
@@ -227,62 +201,20 @@ class CrawlLifecycleService(BaseService):
             raise failure
 
     async def _run_cleanup(self, event: CrawlEvent) -> None:
-        await run_event_now(
-            event.emit(
-                CrawlCleanupEvent(
-                    url=self.url,
-                    snapshot_id=self.snapshot.id,
-                    output_dir=str(self.output_dir),
-                    event_timeout=self.crawl_cleanup_phase_timeout,
-                    event_handler_slow_timeout=slow_warning_timeout(self.crawl_cleanup_phase_timeout),
-                ),
-            ),
-            self.crawl_cleanup_phase_timeout,
-        )
-
-    async def on_CrawlStartEvent(self, event: CrawlStartEvent) -> None:
-        if event.output_dir != str(self.output_dir) or event.snapshot_id != self.snapshot.id or await self.should_abort():
-            return
-        if self.run_snapshots is not None:
-            # Database-backed callers may admit many snapshots, but must await
-            # and drain their admitted work (also on failure) before returning.
-            # Setup, cleanup and terminal events remain owned by this service.
-            await self.run_snapshots(event)
-            return
-        snapshot_event = event.emit(
-            SnapshotEvent(
+        cleanup = await event.emit(
+            CrawlCleanupEvent(
                 url=self.url,
                 snapshot_id=self.snapshot.id,
                 output_dir=str(self.output_dir),
-                depth=0,
-                event_timeout=event.event_timeout,
-                event_handler_slow_timeout=slow_warning_timeout(event.event_timeout),
+                event_timeout=self.crawl_cleanup_phase_timeout,
+                event_handler_slow_timeout=slow_warning_timeout(self.crawl_cleanup_phase_timeout),
             ),
-        )
-        await snapshot_event.now(timeout=event.event_timeout)
-        await snapshot_event.wait(timeout=event.event_timeout)
-        if self._execution_interrupted:
-            return
-        completed_snapshot = await self.bus.find(
-            SnapshotCompletedEvent,
-            child_of=snapshot_event,
-            past=True,
-            future=False,
-        )
-        if completed_snapshot is None:
-            await snapshot_event.event_results_list()
-            raise RuntimeError(f"Snapshot {self.snapshot.id} did not complete")
-        await completed_snapshot.wait(timeout=event.event_timeout)
-        await completed_snapshot.event_results_list()
-        # Earlier preparation-handler exceptions are already represented by a
-        # delivered terminal failure. Unhandled delivery errors still propagate.
-        if not completed_snapshot.error:
-            await snapshot_event.event_results_list()
+        ).now()
+        await cleanup.event_results_list()
 
     async def on_CrawlAbortEvent(self, event: CrawlAbortEvent) -> None:
-        self.abort_requested = True
-        self.abort_error = self.abort_error or event.error
-        self._execution_interrupted = self._execution_interrupted or (not event.user_initiated and not event.error)
+        if self._abort is None or event.interrupted:
+            self._abort = event
 
     async def on_ProcessCompletedEvent(self, event: ProcessCompletedEvent) -> None:
         if event.status != "failed" or event.cancelled:

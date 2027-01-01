@@ -64,7 +64,7 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
 
     async def run_snapshots(event: CrawlStartEvent) -> None:
         for index in range(2):
-            assert not await lifecycle.should_abort()
+            assert not lifecycle.abort_requested
             item = Snapshot(url=httpserver.url_for(f"/{index}"))
             snapshot_dir = output_dir / str(index)
             service = SnapshotService(
@@ -130,8 +130,8 @@ def test_required_snapshot_browser_loss_settles_only_that_snapshot(tmp_path: Pat
         crawl_setup_phase_timeout=60.0,
         snapshot_phase_timeout=60.0,
         crawl_cleanup_phase_timeout=60.0,
-        run_snapshots=run_snapshots,
     )
+    bus.on(CrawlStartEvent, run_snapshots)
 
     async def run() -> None:
         PluginBinaryEnvService(bus, catalog=catalog)

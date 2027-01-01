@@ -33,7 +33,7 @@ def test_process_stop_drains_foreground_and_recorders_before_bus_destroy(
 ) -> None:
     httpserver.expect_request("/").respond_with_data("<!doctype html><title>Stop active navigation</title>", content_type="text/html")
     bus = create_bus(total_timeout=120.0, name=f"stop_process_owners_{tmp_path.name}")
-    services: list[ProcessService] = []
+    service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
     completed: list[ProcessCompletedEvent] = []
     output_dir = tmp_path / "capture"
     records = tmp_path / "completed"
@@ -70,7 +70,7 @@ def test_process_stop_drains_foreground_and_recorders_before_bus_destroy(
                 bus=bus,
                 emit_jsonl=False,
                 interactive_tty=False,
-                on_process_service_created=services.append,
+                process_service=service,
             ),
         )
         try:
@@ -78,7 +78,6 @@ def test_process_stop_drains_foreground_and_recorders_before_bus_destroy(
             assert navigate is not None
             await navigate.wait()
             assert navigate.subprocess.returncode is None
-            service = services[0]
             if completion_write_fails:
                 with pytest.raises(IsADirectoryError):
                     await service.stop()
@@ -104,8 +103,7 @@ def test_process_stop_drains_foreground_and_recorders_before_bus_destroy(
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            for service in services:
-                await service.stop_background_hooks()
+            await service.stop_background_hooks()
             await bus.destroy(clear=False)
 
     asyncio.run(run())
@@ -124,7 +122,7 @@ def test_cleanup_listener_failure_still_stops_browser(tmp_path: Path, httpserver
     completed_output = tmp_path / "process-completed.json"
     completed_output.mkdir()
     bus = create_bus(total_timeout=120.0, name=f"cleanup_listener_failure_{tmp_path.name}")
-    process_services: list[ProcessService] = []
+    service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
     terminal_events: list[SnapshotCompletedEvent] = []
     crawl_completed: list[CrawlCompletedEvent] = []
 
@@ -161,7 +159,7 @@ def test_cleanup_listener_failure_still_stops_browser(tmp_path: Path, httpserver
                     bus=bus,
                     emit_jsonl=False,
                     interactive_tty=False,
-                    on_process_service_created=process_services.append,
+                    process_service=service,
                 )
             started = await bus.filter(ProcessStartedEvent, past=True, future=False)
             assert any(event.plugin_name == "chrome" and event.is_background for event in started)
@@ -192,8 +190,7 @@ def test_cleanup_listener_failure_still_stops_browser(tmp_path: Path, httpserver
         finally:
             # Test hygiene is deliberately after the assertions: the fallback
             # cannot make broken phase cleanup appear to have stopped Chrome.
-            for service in process_services:
-                await service.stop_background_hooks()
+            await service.stop_background_hooks()
             await bus.destroy(clear=False)
 
     asyncio.run(run())
@@ -205,7 +202,7 @@ def test_snapshot_directory_failure_preserves_error_and_stops_recorders(tmp_path
     output_dir.mkdir()
     (output_dir / "headers").symlink_to("headers")
     bus = create_bus(total_timeout=120.0, name=f"cleanup_directory_failure_{tmp_path.name}")
-    services: list[ProcessService] = []
+    service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
     completed_output = tmp_path / "process-completed.json"
     completed_output.mkdir()
 
@@ -226,7 +223,7 @@ def test_snapshot_directory_failure_preserves_error_and_stops_recorders(tmp_path
                     bus=bus,
                     emit_jsonl=False,
                     interactive_tty=False,
-                    on_process_service_created=services.append,
+                    process_service=service,
                 )
             # The execution error remains primary even when cleanup also has
             # a real persistence error; neither failure is silently discarded.
@@ -254,8 +251,7 @@ def test_snapshot_directory_failure_preserves_error_and_stops_recorders(tmp_path
             assert "did not start" in terminal.error
             assert str(completed_output) in terminal.error
         finally:
-            for service in services:
-                await service.stop_background_hooks()
+            await service.stop_background_hooks()
             await bus.destroy(clear=False)
 
     asyncio.run(run())
@@ -266,7 +262,7 @@ def test_interrupted_snapshot_does_not_publish_failed_completion(tmp_path: Path,
     httpserver.expect_request("/").respond_with_data("<!doctype html><title>Interrupted capture</title>", content_type="text/html")
     bus = create_bus(total_timeout=120.0, name=f"snapshot_interrupt_{mode}_{tmp_path.name}")
     started = asyncio.Event()
-    services: list[ProcessService] = []
+    service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
 
     async def observe_started(event: ProcessStartedEvent) -> None:
         if event.plugin_name == "consolelog":
@@ -284,7 +280,7 @@ def test_interrupted_snapshot_does_not_publish_failed_completion(tmp_path: Path,
                 bus=bus,
                 emit_jsonl=False,
                 interactive_tty=False,
-                on_process_service_created=services.append,
+                process_service=service,
             ),
         )
         try:
@@ -331,8 +327,7 @@ def test_interrupted_snapshot_does_not_publish_failed_completion(tmp_path: Path,
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            for service in services:
-                await service.stop_background_hooks()
+            await service.stop_background_hooks()
             await bus.destroy(clear=False)
 
     asyncio.run(run())

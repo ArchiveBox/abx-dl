@@ -527,9 +527,7 @@ class ProcessService(BaseService):
         self._interrupt_task: asyncio.Task[None] | None = None
         self._active_hooks: dict[str, tuple[ProcessEvent, ProcessStartedEvent]] = {}
         self._interrupt_choices: dict[str, asyncio.Future[str]] = {}
-        self.abort_requested = False
-        self._abort_user_initiated = True
-        self._abort_error = ""
+        self._abort: CrawlAbortEvent | None = None
         self._active_process_event_tasks: dict[str, asyncio.Task[Process | None]] = {}
         self._background_completion_tasks: set[asyncio.Task[Process | None]] = set()
         self._shutdown_hook_ids: set[str] = set()
@@ -563,12 +561,17 @@ class ProcessService(BaseService):
         # including failed ones whose errors the host must still receive.
         owners = set(self._active_process_event_tasks.values())
         background = set(self._background_completion_tasks)
-        abort = self.bus.emit(CrawlAbortEvent(user_initiated=False))
+        # An ordinary completed crawl is not an ownership loss. Only live
+        # producers or a pending prompt need a control event to unblock them.
+        if not owners and not background and not self.interrupt_in_progress:
+            return
         results: list[object] = []
-        try:
-            await abort.now()
-        except Exception as error:
-            results.append(error)
+        if not self.abort_requested:
+            try:
+                abort = await self.bus.emit(CrawlAbortEvent(user_initiated=False)).now()
+                await abort.event_results_list()
+            except Exception as error:
+                results.append(error)
         owners.update(self._active_process_event_tasks.values())
         results.extend(await asyncio.gather(*owners, return_exceptions=True))
         background.update(self._background_completion_tasks)
@@ -576,8 +579,7 @@ class ProcessService(BaseService):
         # Retain the background tasks here because their callbacks remove them
         # from the service once finished, including when a consumer failed.
         results.extend(await asyncio.gather(self.stop_background_hooks(), *background, return_exceptions=True))
-        errors = [result.error for result in abort.event_results.values() if result.error is not None]
-        errors.extend(result for result in results if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError))
+        errors = [result for result in results if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError)]
         if errors:
             error = errors[0]
             for other in errors[1:]:
@@ -765,11 +767,15 @@ class ProcessService(BaseService):
             await self.bus.emit(CrawlAbortEvent()).now()
             raise
 
+    @property
+    def abort_requested(self) -> bool:
+        return self._abort is not None
+
     async def on_CrawlAbortEvent(self, event: CrawlAbortEvent) -> None:
-        """Abort is sticky for this runner; starting another hook cannot reset it."""
-        self.abort_requested = True
-        self._abort_user_initiated = self._abort_user_initiated and event.user_initiated
-        self._abort_error = self._abort_error or event.error
+        # Preserve the first resource failure for diagnostics even if an
+        # operator later forces cleanup to stop the remaining processes.
+        if self._abort is None or (event.error and not self._abort.error):
+            self._abort = event
         self._abort_signal.set()
         if event.user_initiated or not event.error:
             self._cleanup_abort.set()
@@ -838,7 +844,6 @@ class ProcessService(BaseService):
         behind. Remaining descendants cover installs still running before a
         ProcessStartedEvent exists. The caller exits only its own CLI/worker.
         """
-        self.abort_requested = True
         self._cleanup_abort.set()
         try:
             descendants = psutil.Process(os.getpid()).children(recursive=True)
@@ -889,7 +894,7 @@ class ProcessService(BaseService):
             return None
         # A shared resource failure interrupts acquisition and stops new URLs.
         # Only consumers of settled files can start during that cleanup.
-        finishing = event._wait_for_background_cleanup and self._abort_error
+        finishing = event._wait_for_background_cleanup and self._abort and self._abort.error
         if not finishing and (await wait_for_crawl_resume(self.bus) or self.abort_requested):
             return None
         if self.env_filter is not None:
@@ -1349,16 +1354,16 @@ class ProcessService(BaseService):
             status = _process_status(returncode)
             if interrupted:
                 status = "failed"
-                if self._abort_error:
+                if self._abort and self._abort.error:
                     # The same stop signal handles resource loss and user abort.
                     # Keep the former failed: cancellation projects as a skipped
                     # result and would hide a capture stopped by a dead browser.
                     cancelled = False
                     returncode = returncode or 1
-                    stderr = "\n".join(filter(None, [stderr.rstrip(), f"Hook aborted: {self._abort_error}"]))
+                    stderr = "\n".join(filter(None, [stderr.rstrip(), f"Hook aborted: {self._abort.error}"]))
                 else:
                     returncode = 130
-                    stderr = "Hook interrupted by user" if self._abort_user_initiated else "Hook execution cancelled"
+                    stderr = "Hook interrupted by user" if self._abort and self._abort.user_initiated else "Hook execution cancelled"
                 # Completion records the stopped attempt, but never reads stdin or
                 # chooses crawl control. Holding completion until the answer also
                 # keeps a background-only capture from entering cleanup mid-prompt.
@@ -1492,10 +1497,7 @@ class ProcessService(BaseService):
                     # barrier as the first attempt. Merely spawning its PID
                     # would let dependent hooks run before listeners/resources
                     # exist, recreating the original readiness race on retry.
-                    async def retry_aborted() -> bool:
-                        return retry_event.force_stop_requested or self.abort_requested or await wait_for_crawl_resume(self.bus)
-
-                    await wait_for_process_ready(restarted, float(event.timeout), retry_aborted)
+                    await wait_for_process_ready(restarted, float(event.timeout), retry_event)
         return proc
 
     async def _process_was_stopped_by_cleanup(self, event: ProcessEvent, pid: int) -> bool:

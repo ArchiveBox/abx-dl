@@ -2834,7 +2834,7 @@ def test_background_process_event_returns_after_real_hook_start(tmp_path: Path, 
     stream_url, response_started, release_response = _streaming_http_response(httpserver, "/background-process")
     output_dir = tmp_path / "run"
     bus = create_bus(total_timeout=60.0, name=f"background_returns_after_start_{tmp_path.name}")
-    process_services: list[ProcessService] = []
+    service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
 
     async def run() -> ProcessCompletedEvent:
         download_task = asyncio.create_task(
@@ -2847,7 +2847,7 @@ def test_background_process_event_returns_after_real_hook_start(tmp_path: Path, 
                 emit_jsonl=False,
                 interactive_tty=False,
                 bus=bus,
-                on_process_service_created=process_services.append,
+                process_service=service,
             ),
         )
         process_event = await bus.find(
@@ -2869,7 +2869,7 @@ def test_background_process_event_returns_after_real_hook_start(tmp_path: Path, 
         assert await asyncio.wait_for(process_event.event_result(), timeout=5.0) is not None
         assert _pid_is_alive(started_process.pid)
 
-        completion_drain = asyncio.create_task(process_services[0].wait_for_background_completions())
+        completion_drain = asyncio.create_task(service.wait_for_background_completions())
         await asyncio.sleep(0)
         assert not completion_drain.done(), "background hook completion ended before the streaming response"
         release_response.set()
@@ -2901,7 +2901,7 @@ def test_owner_shutdown_stops_real_background_hook_before_bus_destroy(tmp_path: 
     stream_url, response_started, release_response = _streaming_http_response(httpserver, "/owner-shutdown")
     output_dir = tmp_path / "run"
     bus = create_bus(total_timeout=60.0, name=f"background_owner_shutdown_{tmp_path.name}")
-    process_services: list[ProcessService] = []
+    service = ProcessService(bus, emit_jsonl=False, interactive_tty=False)
 
     async def run() -> ProcessCompletedEvent:
         download_task = asyncio.create_task(
@@ -2914,7 +2914,7 @@ def test_owner_shutdown_stops_real_background_hook_before_bus_destroy(tmp_path: 
                 emit_jsonl=False,
                 interactive_tty=False,
                 bus=bus,
-                on_process_service_created=process_services.append,
+                process_service=service,
             ),
         )
         process_event = await bus.find(ProcessEvent, past=True, future=30.0, plugin_name=plugin.name, hook_name=plugin.hooks[0].name)
@@ -2924,7 +2924,7 @@ def test_owner_shutdown_stops_real_background_hook_before_bus_destroy(tmp_path: 
         assert await asyncio.to_thread(response_started.wait, 30.0)
         assert _pid_is_alive(started.pid)
 
-        await process_services[0].stop_background_hooks()
+        await service.stop_background_hooks()
         completed = await bus.find(ProcessCompletedEvent, child_of=process_event, past=True, future=False)
         assert isinstance(completed, ProcessCompletedEvent)
         assert not _pid_is_alive(started.pid)

@@ -123,9 +123,10 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
         elif mode == "takeover_after_admission":
             services = SnapshotServices(bus)
 
-            async def takeover(service: SnapshotService) -> None:
+            async def takeover(request: SnapshotEvent) -> None:
                 await bus.emit(CrawlAbortEvent(user_initiated=False)).now()
 
+            bus.on(SnapshotEvent, takeover)
             interrupted_attempts.append(
                 await services.run(
                     event,
@@ -135,7 +136,6 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
                     config=config,
                     derived={},
                     timeout=60,
-                    prepare=takeover,
                 ),
             )
         elif mode == "concurrent_snapshots":
@@ -144,7 +144,11 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
             reported = set()
             exited = set()
 
-            async def output(key: str, record: ArchiveResultEvent | ProcessCompletedEvent) -> None:
+            async def output(record: ArchiveResultEvent | ProcessCompletedEvent) -> None:
+                parent = await bus.find(SnapshotEvent, where=lambda item: bus.event_is_child_of(record, item))
+                if parent is None:
+                    return
+                key = parent.snapshot_id
                 if isinstance(record, ArchiveResultEvent):
                     assert key == record.snapshot_id
                     reported.add(key)
@@ -152,15 +156,20 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
                     assert Path(record.output_dir).parent == directories[key]
                     exited.add(key)
 
-            services = SnapshotServices(bus, output=output)
+            services = SnapshotServices(bus)
+            bus.on(ArchiveResultEvent, output)
+            bus.on(ProcessCompletedEvent, output)
             # Both URLs must be active at once. Sequential execution would
             # hide cross-delivery to the other URL's handlers.
             ready = asyncio.Barrier(2)
 
-            async def prepare(service: SnapshotService) -> None:
+            async def prepare(request: SnapshotEvent) -> None:
                 await ready.wait()
                 assert set(services.active) == set(directories)
-                assert services.events[service.snapshot.id].event_parent_id == event.event_id
+                assert services.active[request.snapshot_id].request is request
+                assert request.event_parent_id == event.event_id
+
+            bus.on(SnapshotEvent, prepare)
 
             completed = await asyncio.gather(
                 *(
@@ -172,14 +181,13 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
                         config=config,
                         derived={},
                         timeout=60,
-                        prepare=prepare,
                     )
                     for snapshot in snapshots
                 ),
             )
             assert {item.snapshot_id for item in completed if item and not item.error} == set(directories)
             assert reported == exited == set(directories)
-            assert not services.active and not services.events
+            assert not services.active and all(item is not None and item.snapshot_id not in services.active for item in completed)
             for index in range(2):
                 assert (output_dir / str(index) / "title/title.txt").read_text().strip() == f"Queued article {index}"
         elif mode == "cancelled":
@@ -265,8 +273,8 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
             crawl_setup_phase_timeout=60.0,
             snapshot_phase_timeout=60.0,
             crawl_cleanup_phase_timeout=60.0,
-            run_snapshots=run_snapshots,
         )
+        bus.on(CrawlStartEvent, run_snapshots)
         try:
             await bus.emit(MachineEvent(config=config, config_type="user")).now()
             root = CrawlEvent(url=root_snapshot.url, snapshot_id=root_snapshot.id, output_dir=str(output_dir), event_timeout=120.0)
