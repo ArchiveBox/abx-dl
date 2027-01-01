@@ -12,6 +12,29 @@ from abx_dl.models import Snapshot
 from abx_dl.orchestrator import create_bus, download
 
 
+def test_parse_input_uses_declared_stdin_path_with_only_parser_selected(tmp_path: Path) -> None:
+    from abx_dl.orchestrator import parse_input
+
+    # An explicit parser selection excludes the plugin that owns the saved
+    # source. The import must still use that plugin's configured filename.
+    installed = PluginCatalog.discover()
+    assert installed.stdin_path is not None
+    manifest = installed[installed.stdin_path.parts[0]].manifest
+    (stdin,) = (node for node in manifest["canonical_outputs"] if node["name"] == "stdin")
+    stdin["contentUrl"] = "urls.txt"
+    plugin_dir = tmp_path / "plugins" / manifest["name"]
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "config.json").write_text(json.dumps(manifest))
+    catalog = PluginCatalog.discover(extra_plugin_dirs=[plugin_dir.parent]).select(["parse_txt_urls"])
+    assert manifest["name"] not in catalog
+
+    source = "https://news.ycombinator.com/"
+    output = tmp_path / "input"
+    snapshots = asyncio.run(parse_input(source, catalog, output))
+    assert [snapshot.url for snapshot in snapshots] == [source]
+    assert (output / manifest["name"] / "urls.txt").read_text() == source
+
+
 @pytest.mark.parametrize("filter_env", [False, True])
 def test_import_hook_environment_projection_is_optional_and_does_not_mutate_parent(tmp_path: Path, filter_env: bool):
     from abxpkg.binary_service import BinaryRequestEvent
