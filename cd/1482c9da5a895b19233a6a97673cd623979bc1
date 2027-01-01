@@ -1,0 +1,23 @@
+abx_dl/orchestrator.py
+  s_f7f091a1158b0b::t_e1c356c9b0e4ee 187-188,199-200,237,604,615-616
+abx_dl/services/snapshot_service.py
+  s_f7f091a1158b0b::t_658c7e0395452c 17-18,269-276,313-326,328-329,1318-1319,1321,1332,1356-1358
+tests/test_crawl_scheduler.py
+  s_f7f091a1158b0b::t_c49f4f6c4536b0 130-141,175-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cd1482c9da5a895b19233a6a97673cd623979bc1",
+  "prompts": {},
+  "sessions": {
+    "s_f7f091a1158b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cfe8-e04a-7a70-9c00-d88fe4c07914",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
