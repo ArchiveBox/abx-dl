@@ -168,7 +168,9 @@ class PluginCatalog(Mapping[str, Plugin]):
             (node["position"], Path(plugin.name) / node["contentUrl"])
             for plugin in plugins.values()
             for node in plugin.manifest.get("canonical_outputs", ())
-            if node.get("name") == "stdin" and node.get("contentUrl")
+            # Leave invalid presentation metadata to the host's manifest
+            # validator, which identifies the offending plugin and field.
+            if isinstance(node, dict) and node.get("name") == "stdin" and node.get("contentUrl")
         )
         source = min(sources, default=None)
         return cls(plugins, stdin_path=source[1] if source else None)
