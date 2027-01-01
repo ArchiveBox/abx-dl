@@ -382,6 +382,19 @@ def test_plugin_env_keeps_chrome_sandbox_enabled_by_default(tmp_path: Path) -> N
     assert env["CHROME_SANDBOX"] == "true"
 
 
+def test_chrome_sandbox_config_sources(tmp_path: Path) -> None:
+    os.environ.pop("CHROME_SANDBOX", None)
+    os.environ["IN_DOCKER"] = "on"
+    defaults = GlobalConfig()
+    assert defaults["CHROME_SANDBOX"] == "false"
+    assert "CHROME_SANDBOX" not in defaults.model_fields_set
+    (Path(os.environ["CONFIG_DIR"]) / "config.env").write_text("CHROME_SANDBOX=true\n")
+    assert assemble_env(run_output_dir=tmp_path)["CHROME_SANDBOX"] == "true"
+    os.environ["CHROME_SANDBOX"] = "false"
+    assert assemble_env(run_output_dir=tmp_path)["CHROME_SANDBOX"] == "false"
+    assert assemble_env(overrides={"CHROME_SANDBOX": True}, run_output_dir=tmp_path)["CHROME_SANDBOX"] == "true"
+
+
 def test_chrome_sandbox_in_docker(tmp_path: Path) -> None:
     env = {**os.environ, "IN_DOCKER": "true", "CONFIG_DIR": str(tmp_path)}
     env.pop("CHROME_SANDBOX", None)
