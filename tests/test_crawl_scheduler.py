@@ -127,17 +127,18 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
                 await bus.emit(CrawlAbortEvent(user_initiated=False)).now()
 
             bus.on(SnapshotEvent, takeover)
-            interrupted_attempts.append(
-                await services.run(
-                    event,
-                    snapshot=root_snapshot,
-                    output_dir=output_dir / "0",
-                    catalog=catalog.select(["title"]),
-                    config=config,
-                    derived={},
-                    timeout=60,
-                ),
-            )
+            async with services.capture(
+                event,
+                snapshot=root_snapshot,
+                output_dir=output_dir / "0",
+                catalog=catalog.select(["title"]),
+                config=config,
+                derived={},
+                timeout=60,
+            ) as service:
+                await event.emit(service.request).now()
+                await service.request.event_results_list()
+            interrupted_attempts.append(service.completion)
         elif mode == "concurrent_snapshots":
             snapshots = [Snapshot(url=httpserver.url_for(f"/{index}")) for index in range(2)]
             directories = {snapshot.id: output_dir / str(index) for index, snapshot in enumerate(snapshots)}
@@ -171,20 +172,21 @@ def test_external_scheduler_uses_shared_crawl_lifecycle(tmp_path: Path, httpserv
 
             bus.on(SnapshotEvent, prepare)
 
-            completed = await asyncio.gather(
-                *(
-                    services.run(
-                        event,
-                        snapshot=snapshot,
-                        output_dir=directories[snapshot.id],
-                        catalog=catalog.select(["title"]),
-                        config=config,
-                        derived={},
-                        timeout=60,
-                    )
-                    for snapshot in snapshots
-                ),
-            )
+            async def capture(snapshot: Snapshot):
+                async with services.capture(
+                    event,
+                    snapshot=snapshot,
+                    output_dir=directories[snapshot.id],
+                    catalog=catalog.select(["title"]),
+                    config=config,
+                    derived={},
+                    timeout=60,
+                ) as service:
+                    await event.emit(service.request).now()
+                    await service.request.event_results_list()
+                return service.completion
+
+            completed = await asyncio.gather(*(capture(snapshot) for snapshot in snapshots))
             assert {item.snapshot_id for item in completed if item and not item.error} == set(directories)
             assert reported == exited == set(directories)
             assert not services.active and all(item is not None and item.snapshot_id not in services.active for item in completed)

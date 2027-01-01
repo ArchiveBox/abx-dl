@@ -184,8 +184,8 @@ async def publish_config_events(
     return events
 
 
-async def run_crawl(
-    bus: EventBus | BaseEvent,
+async def prepare_crawl(
+    bus: EventBus,
     *,
     snapshot: Snapshot,
     output_dir: Path,
@@ -196,11 +196,8 @@ async def run_crawl(
     snapshot_count: int,
     crawl_service: Callable[..., CrawlService] = CrawlService,
     auto_install: bool = True,
-) -> None:
-    """Run a batch on an existing bus. The caller supplies admission and shared setup policy."""
-    sender = bus
-    if isinstance(bus, BaseEvent):
-        bus = bus.bus
+) -> CrawlEvent:
+    """Attach the crawl services and return the event with the full phase budget."""
     plugins = get_install_plugins(catalog)
     install_timeout = compute_install_phase_timeout(plugins, config)
     setup_timeout = compute_phase_timeout(get_phase_hooks(catalog, "CrawlSetup"), config)
@@ -237,15 +234,13 @@ async def run_crawl(
         snapshot_phase_timeout=batch_timeout,
         crawl_cleanup_phase_timeout=setup_timeout,
     )
-    event = CrawlEvent(
+    return CrawlEvent(
         url=snapshot.url,
         snapshot_id=snapshot.id,
         output_dir=str(output_dir),
         event_timeout=timeout,
         event_handler_slow_timeout=slow_warning_timeout(timeout),
     )
-    await sender.emit(event).now()
-    await event.event_results_list()
 
 
 async def install_plugins(
@@ -606,7 +601,7 @@ async def download(
     )
     bus.on(CrawlStartEvent, snapshots.on_CrawlStartEvent)
     try:
-        await run_crawl(
+        event = await prepare_crawl(
             bus,
             snapshot=snapshot,
             output_dir=output_dir,
@@ -617,6 +612,8 @@ async def download(
             snapshot_count=1,
             auto_install=auto_install,
         )
+        await bus.emit(event).now()
+        await event.event_results_list()
     finally:
         if owns_bus:
             try:

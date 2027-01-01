@@ -14,7 +14,8 @@ import traceback
 from urllib.parse import urlsplit
 from pathlib import Path
 from typing import ClassVar
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 
 from abxbus import BaseEvent, EventBus
 from abx_plugins.plugins.base.utils import matches_url
@@ -249,7 +250,6 @@ class SnapshotService(BaseService):
         self._readers: dict[str, asyncio.Task[None]] = {}
         self._pending_hooks = {hook.id for _, hook in self.hooks}
         self._input_context: tuple[SnapshotEvent, _SnapshotURLs, asyncio.Event] | None = None
-        self.snapshot_phase_timeout = snapshot_phase_timeout
         self.snapshot_cleanup_phase_timeout = snapshot_cleanup_phase_timeout
         self._abort_signal = asyncio.Event()
         self.abort_error = ""
@@ -266,7 +266,14 @@ class SnapshotService(BaseService):
         self._active_snapshot_event_ids: set[str] = set()
         self._completed_snapshot_event_ids: set[str] = set()
         self._abort: CrawlAbortEvent | None = None
-        self.request: SnapshotEvent | None = None
+        self.request = SnapshotEvent(
+            url=self.url,
+            snapshot_id=self.snapshot.id,
+            output_dir=str(self.output_dir),
+            depth=self.snapshot.depth,
+            event_timeout=snapshot_phase_timeout,
+            event_handler_slow_timeout=slow_warning_timeout(snapshot_phase_timeout),
+        )
         super().__init__(bus)
         self.completion: SnapshotCompletedEvent | None = None
         self._handler_registrations = (
@@ -303,31 +310,24 @@ class SnapshotService(BaseService):
     async def on_CrawlStartEvent(self, event: CrawlStartEvent) -> None:
         if event.snapshot_id != self.snapshot.id or event.output_dir != str(self.output_dir) or await self.should_abort():
             return
-        await self.capture(event, self.snapshot_phase_timeout)
+        async with self.capture():
+            await event.emit(self.request).now()
+            await self.request.event_results_list()
 
-    async def capture(self, parent: BaseEvent, timeout: float) -> SnapshotCompletedEvent | None:
-        # Both standalone and queued attempts must wait for terminal writes.
-        # Preparation failures already represented by completion are aggregated
-        # by the crawl, while failures delivering completion must still escape.
-        request = self.request = SnapshotEvent(
-            url=self.url,
-            snapshot_id=self.snapshot.id,
-            output_dir=str(self.output_dir),
-            depth=self.snapshot.depth,
-            event_timeout=timeout,
-            event_handler_slow_timeout=slow_warning_timeout(timeout),
-        )
-        await parent.emit(request).now()
+    @asynccontextmanager
+    async def capture(self) -> AsyncGenerator[None, None]:
+        # The crawl aggregates preparation failures from terminal reports.
+        # A failure writing the report itself must still escape to the owner.
+        try:
+            yield
+        except Exception:
+            if self.completion is None or not self.completion.error:
+                raise
+            await self.completion.event_results_list()
         if self._abort and self._abort.interrupted:
-            return None
-        completed = self.completion
-        if completed is None:
-            await request.event_results_list()
+            return
+        if self.completion is None:
             raise RuntimeError(f"Snapshot {self.snapshot.id} did not complete")
-        await completed.event_results_list()
-        if not completed.error:
-            await request.event_results_list()
-        return completed
 
     def _capture_stopped(self) -> bool:
         return bool(self.abort_error or (self.snapshot_max_size and sum(self._output_sizes.values()) >= self.snapshot_max_size))
@@ -1315,9 +1315,10 @@ class SnapshotServices(BaseService):
         for service in tuple(self.active.values()):
             await service.on_CrawlAbortEvent(event)
 
-    async def run(
+    @asynccontextmanager
+    async def capture(
         self,
-        parent: BaseEvent,
+        parent: BaseEvent | None,
         *,
         snapshot: Snapshot,
         output_dir: Path,
@@ -1328,7 +1329,7 @@ class SnapshotServices(BaseService):
         factory: Callable[..., SnapshotService] = SnapshotService,
         publish_config: bool = True,
         defer_output_scan: bool = False,
-    ) -> SnapshotCompletedEvent | None:
+    ) -> AsyncGenerator[SnapshotService, None]:
         from ..orchestrator import publish_config_events
 
         key = snapshot.id
@@ -1352,12 +1353,12 @@ class SnapshotServices(BaseService):
             raise ValueError(f"Snapshot {key} or output directory {output_dir} is already active")
         self.active[key] = self._by_dir[output_dir] = service
         try:
-            completed = await service.capture(parent, timeout)
-            if completed is not None and service.request is not None:
+            async with service.capture():
+                yield service
+            if service.completion is not None:
                 # Retire history only after all terminal projections have read it.
                 for item in [service.request, *configs, *await self.bus.filter("*", child_of=service.request, past=True, future=False)]:
                     item.event_ttl = 0
-            return completed
         finally:
             del self.active[key], self._by_dir[output_dir]
             service.close()
