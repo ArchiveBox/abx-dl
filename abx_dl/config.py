@@ -55,6 +55,13 @@ def _default_tmp_dir() -> Path:
     return Path(tempfile.mkdtemp(prefix="abx-dl-"))
 
 
+@lru_cache(maxsize=1)
+def _conditional_defaults() -> dict[str, dict[str, Any]]:
+    # Bootstrap needs these settings before individual hooks are selected.
+    # Cache only declarations so a new run can use a different environment.
+    return {key: prop for key, prop in PluginCatalog.discover().properties.items() if "x-default-if" in prop}
+
+
 class GlobalConfig(BaseSettings):
     """Global abx-dl config backed by pydantic-settings."""
 
@@ -64,7 +71,7 @@ class GlobalConfig(BaseSettings):
     DRY_RUN: bool = False
     ABXPKG_NO_CACHE: bool = False
     TIMEOUT: int = 60
-    USER_AGENT: str = Field(default="", description="Empty uses the identity detected from Chrome during browser setup.")
+    USER_AGENT: str = Field(default="", description="HTTP and browser user agent override. Leave empty to use the saved browser identity.")
     CHECK_SSL_VALIDITY: bool = True
     COOKIES_FILE: str = ""
     ABXPKG_LIB_DIR: Path | None = None
@@ -72,11 +79,6 @@ class GlobalConfig(BaseSettings):
     CRAWL_DIR: Path | None = None
     SNAP_DIR: Path | None = None
     TMP_DIR: Path | None = None
-    # This value is exported to hooks, so a static default would mask the
-    # Chrome plugin's Docker default even when the user supplied no setting.
-    CHROME_SANDBOX: str = Field(
-        default_factory=lambda: "false" if os.environ.get("IN_DOCKER", "").strip().lower() in ("1", "true", "yes", "on") else "true",
-    )
 
     model_config = SettingsConfigDict(
         env_prefix="",
@@ -89,13 +91,29 @@ class GlobalConfig(BaseSettings):
         values.setdefault("_env_file", BootstrapConfig().CONFIG_DIR / "config.env")
         super().__init__(**values)
 
-    @field_validator("CHROME_SANDBOX", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def validate_chrome_sandbox(cls, value: Any) -> Any:
-        """Normalize boolean inputs back to the string form hooks expect."""
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        return value
+    def resolve_plugin_overrides(cls, values: dict[str, Any]) -> dict[str, Any]:
+        # BaseSettings lowercases extra config.env keys and ignores their process
+        # environment overrides. Preserve the same precedence as declared fields.
+        values = dict(values)
+        for key in _conditional_defaults():
+            if key in os.environ:
+                values.setdefault(key, os.environ[key])
+            if key.lower() in values:
+                values.setdefault(key, values.pop(key.lower()))
+        return values
+
+    @model_validator(mode="after")
+    def resolve_plugin_defaults(self) -> Self:
+        # Keep defaults out of model_fields_set so only explicit settings are
+        # replayed through x-fallback.
+        extra = self.model_extra
+        assert extra is not None
+        for key, prop in _conditional_defaults().items():
+            value = extra.get(key, plugin_utils.resolve_config_default(prop))
+            extra[key] = json.dumps(value) if isinstance(value, bool) else value
+        return self
 
     @field_validator(
         "ABXPKG_LIB_DIR",
@@ -398,7 +416,7 @@ def get_initial_env(*keys: str, resolver: PluginConfigResolver | None = None) ->
     """
     settings = _global_config()
     all_config = dict(settings.model_dump(mode="json"))
-    global_config = {key: all_config[key] for key in GLOBAL_DEFAULT_KEYS if key in all_config}
+    global_config = {key: all_config[key] for key in (*GLOBAL_DEFAULT_KEYS, *_conditional_defaults()) if key in all_config}
     if resolver is None:
         flat_config = {**global_config, **get_explicit_user_env()}
         if keys:
@@ -445,7 +463,7 @@ def set_user_config(resolver: PluginConfigResolver | None = None, **kwargs: Any)
         canonical_key = resolver.canonical_key(key) if resolver is not None else key
         validated_value: Any = None
 
-        if canonical_key in GLOBAL_DEFAULT_KEY_SET:
+        if canonical_key in GLOBAL_DEFAULT_KEY_SET or canonical_key in _conditional_defaults():
             validated_value = GlobalConfig(**{canonical_key: value}).model_dump(mode="json")[canonical_key]
         else:
             if resolver is None:
@@ -508,7 +526,6 @@ GLOBAL_DEFAULT_KEYS = (
     "CRAWL_DIR",
     "SNAP_DIR",
     "TMP_DIR",
-    "CHROME_SANDBOX",
 )
 GLOBAL_DEFAULT_KEY_SET = frozenset(GLOBAL_DEFAULT_KEYS)
 ENV_PLACEHOLDER_RE = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")

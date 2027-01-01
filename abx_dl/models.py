@@ -248,7 +248,7 @@ class PluginEnv(BaseModel):
         from .config import GlobalConfig
 
         config_payload = config.model_dump(mode="json") if isinstance(config, BaseModel) else dict(config)
-        # A plugin may omit a global field such as CHROME_SANDBOX. Do not let
+        # A plugin may omit a global field. Do not let
         # validation materialize a default over the inherited process setting.
         for key in GlobalConfig.model_fields:
             if key == "COOKIES_FILE" and config_payload.get("ABX_RUNTIME") == "archivebox":
