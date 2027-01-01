@@ -1,0 +1,45 @@
+abx_dl/cli.py
+  s_f7f091a1158b0b::t_0826f7502bc3f8 1612,1620,1627,1629,1659-1666,1683,1698
+abx_dl/events.py
+  s_f7f091a1158b0b::t_55ec8c6614ef0f 115,165-170,190
+abx_dl/orchestrator.py
+  s_f7f091a1158b0b::t_5ceb7ebbf409f5 79-80,83,85,176,182-183,188,201-203,209,247-248,399-400,411,515,578-581,592-593,596,607,622-626
+abx_dl/services/base.py
+  s_f7f091a1158b0b::t_1a1dc26f5935c8 10,148-154,158-159,172,184-190
+abx_dl/services/binary_service.py
+  s_f7f091a1158b0b::t_928f492283001d 27,47-48,126,133,144,152,177,201
+abx_dl/services/crawl_lifecycle_service.py
+  s_f7f091a1158b0b::t_f449042767b71b 26,34,66,77-79,107-114,116-117,123-130,132-133,136,138,140,154,186-191,193-194,204-205,209-210,212-213,216-217
+abx_dl/services/crawl_service.py
+  s_f7f091a1158b0b::t_729642a94ec3dd 82,90,119,189,193-194,329,333-338,368
+abx_dl/services/process_service.py
+  s_f7f091a1158b0b::t_a7ff9946d13c40 530,564-567,569-574,582,770-773,775-778,897,1357,1363,1366,1500
+abx_dl/services/snapshot_service.py
+  s_f7f091a1158b0b::t_f3741f3b0d4f4e 17,137,268-269,291-294,299,301-330,567-568,594-603,605-606,694-695,704-705,1023-1024,1038,1067-1068,1212-1213,1287-1288,1294,1300-1303,1306-1307,1330,1334,1343,1371,1378-1383,1385
+tests/test_cleanup_failures.py
+  s_f7f091a1158b0b::t_e96254d728174a 36,73,106,125,162,193,205,226,254,265,283,330
+tests/test_crawl_resource_loss.py
+  s_f7f091a1158b0b::t_6f594351036477 82,132
+tests/test_crawl_scheduler.py
+  s_f7f091a1158b0b::t_a7a72954407cc7 126,129,147-151,159-161,166,169-172,190,277
+tests/test_executor.py
+  s_f7f091a1158b0b::t_3e27cd7ca4352f 2837,2850,2872,2904,2917,2927
+tests/test_snapshot_resource_loss.py
+  s_f7f091a1158b0b::t_0ee0cd336575ee 67,134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "befb55c6d5d32282e490d8305b33d9d676bcdf03",
+  "prompts": {},
+  "sessions": {
+    "s_f7f091a1158b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cfe8-e04a-7a70-9c00-d88fe4c07914",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
