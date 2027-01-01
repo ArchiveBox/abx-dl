@@ -49,7 +49,7 @@ from .base import (
     wait_for_process_completed,
     wait_for_process_ready,
     wait_for_process_start,
-    wait_for_stopped_process,
+    stop_process,
 )
 from .binary_service import build_plugin_process_env
 
@@ -692,6 +692,7 @@ class SnapshotService(BaseService):
                         started_process,
                         started_wait_timeout,
                         process_event,
+                        bus=self.bus,
                         stop=None if settled else self._abort_signal,
                     )
                 except ProcessExitedBeforeReadyError:
@@ -1194,54 +1195,30 @@ class SnapshotService(BaseService):
                 shutdown_order.add(dependency.lower(), plugin.name.lower())
         shutdown_order.prepare()
 
-        async def stop_plugin(processes: list[tuple[ProcessEvent, ProcessStartedEvent]]) -> None:
+        async def stop_plugin(name: str, processes: list[tuple[ProcessEvent, ProcessStartedEvent]]) -> None:
             # bus.filter returns newest first: unwind each plugin's acquisition
             # stack before releasing the resources that plugin depends on.
             for process_event, started_process in processes:
                 grace = grace_by_hook[(process_event.plugin_name, process_event.hook_name)]
-                try:
-                    pending_kill = event.emit(
-                        ProcessKillEvent(
-                            plugin_name=started_process.plugin_name,
-                            hook_name=started_process.hook_name,
-                            pid=started_process.pid,
-                            grace_period=grace,
-                            event_timeout=grace + 10.0,
-                        ),
-                    )
-                    await pending_kill.now()
-                    await pending_kill.event_results_list()
-                except Exception as error:
-                    cleanup_errors.append(error)
-                try:
-                    await wait_for_stopped_process(self.bus, started_process, grace + 10.0)
-                except Exception as error:
-                    cleanup_errors.append(error)
+                cleanup_errors.extend(await stop_process(event, started_process, grace))
+            shutdown_order.done(name)
+            stop_ready_plugins()
 
-        pending_tasks: dict[asyncio.Task[None], str] = {}
-        try:
-            while shutdown_order.is_active():
-                # Empty nodes preserve transitive edges, but must release them
-                # immediately instead of waiting for unrelated finite downloads.
-                while ready := shutdown_order.get_ready():
-                    for name in ready:
-                        processes = [(process, started) for process, started in started_processes if process.plugin_name.lower() == name]
-                        if processes:
-                            pending_tasks[asyncio.create_task(stop_plugin(processes))] = name
-                        else:
-                            shutdown_order.done(name)
-                if pending_tasks:
-                    finished, _ = await asyncio.wait(pending_tasks, return_when=asyncio.FIRST_COMPLETED)
-                    for task in finished:
-                        name = pending_tasks.pop(task)
-                        task.result()
+        def stop_ready_plugins() -> None:
+            # No await between get_ready and done. Each completion can release
+            # its dependencies immediately, including through empty nodes.
+            while ready := shutdown_order.get_ready():
+                for name in ready:
+                    processes = [(process, started) for process, started in started_processes if process.plugin_name.lower() == name]
+                    if processes:
+                        group.create_task(stop_plugin(name, processes))
+                    else:
                         shutdown_order.done(name)
-        finally:
-            # Cancellation/takeover must not leave detached cleanup coroutines
-            # delivering late process facts after this owner has been drained.
-            for task in pending_tasks:
-                task.cancel()
-            await asyncio.gather(*pending_tasks, return_exceptions=True)
+
+        # TaskGroup joins children added by earlier children and drains all of
+        # them on takeover, before the next owner can publish process facts.
+        async with asyncio.TaskGroup() as group:
+            stop_ready_plugins()
         try:
             await self._finish_readers()
         except Exception as error:

@@ -17,6 +17,7 @@ from ..events import (
     CrawlResumeAndSkipEvent,
     ProcessCompletedEvent,
     ProcessEvent,
+    ProcessKillEvent,
     ProcessStartedEvent,
 )
 
@@ -156,6 +157,8 @@ async def wait_for_process_ready(
     started_event: ProcessStartedEvent,
     timeout: float,
     command: ProcessEvent | None = None,
+    *,
+    bus: EventBus | None = None,
     stop: asyncio.Event | None = None,
 ) -> None:
     """Wait for the hook to install listeners or hand off finite work.
@@ -169,7 +172,11 @@ async def wait_for_process_ready(
     hook_kind = "Background hook" if started_event.is_background else "Foreground hook"
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
-        if (stop and stop.is_set()) or (command and (command.force_stop_requested or await wait_for_crawl_resume(command.bus))):
+        if (stop and stop.is_set()) or (command and command.force_stop_requested):
+            return
+        # A background retry is owned by the process reader after its event
+        # handler returned. Only the service still has access to the bus.
+        if bus is not None and await wait_for_crawl_resume(bus):
             return
         if started_event.interruption_done is not None:
             # A deliberately stopped startup is a user decision, not a readiness
@@ -234,6 +241,31 @@ async def wait_for_process_completed(event: ProcessCompletedEvent | None, timeou
     await event.wait(timeout=timeout)
     await event.event_results_list()
     return event
+
+
+async def stop_process(cleanup: BaseEvent, started: ProcessStartedEvent, grace: float) -> list[Exception]:
+    """Stop one hook and let its completion listeners finish even if a kill listener fails."""
+    errors = []
+    timeout = grace + 10.0
+    try:
+        kill = cleanup.emit(
+            ProcessKillEvent(
+                plugin_name=started.plugin_name,
+                hook_name=started.hook_name,
+                pid=started.pid,
+                grace_period=grace,
+                event_timeout=timeout,
+            ),
+        )
+        await kill.now()
+        await kill.event_results_list()
+    except Exception as error:
+        errors.append(error)
+    try:
+        await wait_for_stopped_process(cleanup.bus, started, timeout)
+    except Exception as error:
+        errors.append(error)
+    return errors
 
 
 async def wait_for_stopped_process(bus: EventBus, started: ProcessStartedEvent, timeout: float) -> None:

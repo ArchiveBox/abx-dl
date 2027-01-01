@@ -48,6 +48,7 @@ from .events import (
     ArchiveResultEvent,
     CrawlAbortEvent,
     CrawlPauseEvent,
+    CrawlPromptEvent,
     CrawlResumeAndRetryEvent,
     CrawlResumeAndSkipEvent,
     ProcessCompletedEvent,
@@ -844,16 +845,29 @@ def _build_archive_results_table(
 
 
 class _LiveStatusView:
-    def __init__(self, results: dict[str, VisibleRecord], progress: Progress, timeout_seconds: int) -> None:
+    def __init__(
+        self,
+        results: dict[str, VisibleRecord],
+        processes: Mapping[str, ProcessStartedEvent],
+        progress: Progress,
+        timeout_seconds: int,
+    ) -> None:
+        self.processes = processes
         self.results = results
         self.progress = progress
         self.timeout_seconds = timeout_seconds
 
     def __rich_console__(self, console, options):
-        if self.results:
+        # Resuming a prompt can redraw before the stopped hook finishes
+        # saving its logs. Only show running processes here. Completion will
+        # still print the final record once the write finishes.
+        running = [
+            row for key, row in self.results.items() if key not in self.processes or self.processes[key].subprocess.returncode is None
+        ]
+        if running:
             yield Group(
                 _build_archive_results_table(
-                    list(self.results.values()),
+                    running,
                     timeout_seconds=self.timeout_seconds,
                     now=datetime.now(UTC),
                     stream=True,
@@ -918,7 +932,7 @@ class LiveBusUI:
                 console=self.ui_console,
                 transient=False,
             )
-            self.status_view = _LiveStatusView(self.live_results, self.progress, timeout_seconds)
+            self.status_view = _LiveStatusView(self.live_results, self.process_event_by_row_key, self.progress, timeout_seconds)
             self.task_id = self.progress.add_task(_progress_hook_description(None), total=total_hooks)
             self.live = Live(
                 self.status_view,
@@ -1640,7 +1654,8 @@ def dl(
 
             loop.create_task(emit_control_event())
 
-        async def prompt_in_terminal(hook_name: str) -> Literal["abort", "retry", "skip"]:
+        async def on_CrawlPromptEvent(event: CrawlPromptEvent) -> Literal["abort", "retry", "skip"]:
+            hook_name = event.hook_name
             rendered = live_ui.show_interrupt_prompt(hook_name)
             choice = (
                 await ProcessService.read_interrupt_choice(
@@ -1658,11 +1673,11 @@ def dl(
 
         # The terminal owns SIGINT and must be able to kill only its own
         # process tree, even while the bus is busy handling the first signal.
+        bus.on(CrawlPromptEvent, on_CrawlPromptEvent)
         owned_process_service = ProcessService(
             bus,
             emit_jsonl=not stdout_is_tty,
             interactive_tty=interactive_tty,
-            interrupted_hook_prompt=prompt_in_terminal,
         )
         loop.add_signal_handler(
             signal.SIGINT,

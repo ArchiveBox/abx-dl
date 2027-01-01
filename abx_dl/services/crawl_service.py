@@ -29,7 +29,7 @@ from .base import (
     wait_for_process_completed,
     wait_for_process_ready,
     wait_for_process_start,
-    wait_for_stopped_process,
+    stop_process,
 )
 from .binary_service import PluginBinariesService, build_plugin_process_env, run_install_event
 
@@ -187,6 +187,7 @@ class CrawlService(BaseService):
                     started_process,
                     started_wait_timeout,
                     background_process,
+                    bus=self.bus,
                 )
             else:
                 foreground_process = event.emit(process_event)
@@ -310,48 +311,12 @@ class CrawlService(BaseService):
                     cleanup_errors.append(error)
                 continue
             started_processes.append((process_event, started_process))
-        pending_kills = [
-            event.emit(
-                ProcessKillEvent(
-                    plugin_name=started_process.plugin_name,
-                    hook_name=started_process.hook_name,
-                    pid=started_process.pid,
-                    grace_period=float(process_event.timeout),
-                    event_timeout=float(process_event.timeout) + 10.0,
-                ),
-            )
-            for process_event, started_process in started_processes
-        ]
-
-        # await the killing of any setup hooks that should still be running
-        if pending_kills:
-            kill_results = await asyncio.gather(
-                *(pending_kill.now() for pending_kill in pending_kills),
-                return_exceptions=True,
-            )
-            for result in kill_results:
-                if isinstance(result, ProcessKillEvent):
-                    try:
-                        await result.event_results_list()
-                    except Exception as error:
-                        cleanup_errors.append(error)
-                    continue
-                if isinstance(result, Exception):
-                    cleanup_errors.append(result)
-                elif isinstance(result, BaseException):
-                    raise result
-
-        # await the final handling of any ProcessCompletedEvent listeners
-        if started_processes:
-            completion_waiters = [
-                wait_for_stopped_process(self.bus, started, float(process.timeout) + 10.0) for process, started in started_processes
-            ]
-            completion_results = await asyncio.gather(*completion_waiters, return_exceptions=True)
-            for result in completion_results:
-                if isinstance(result, Exception):
-                    cleanup_errors.append(result)
-                elif isinstance(result, BaseException):
-                    raise result
+        # Each setup hook can flush as soon as it exits. A slower sibling
+        # must not delay its completion listeners or hide their errors.
+        async with asyncio.TaskGroup() as group:
+            stops = [group.create_task(stop_process(event, started, float(process.timeout))) for process, started in started_processes]
+        for stop in stops:
+            cleanup_errors.extend(stop.result())
 
         try:
             await asyncio.to_thread(remove_empty_output_dirs, [self.output_dir / plugin.name for plugin, _hook in self.crawl_setup_hooks])

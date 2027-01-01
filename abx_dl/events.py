@@ -151,6 +151,16 @@ class CrawlPauseEvent(BaseEvent):
     event_timeout: float | None = 60.0
 
 
+class CrawlPromptEvent(BaseEvent[Literal["abort", "retry", "skip"]]):
+    """Ask the terminal owner how to resume after stopping a hook."""
+
+    hook_name: str
+    # A human may take longer than the interrupted hook's deadline. A
+    # second signal must still be able to dispatch an abort during input.
+    event_concurrency: EventConcurrencyMode | None = EventConcurrencyMode.PARALLEL
+    event_timeout: float | None = 0
+
+
 class CrawlAbortEvent(BaseEvent):
     """Abort the whole crawl and release all paused schedulers into cleanup."""
 

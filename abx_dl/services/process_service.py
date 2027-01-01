@@ -16,9 +16,9 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
-from typing import BinaryIO, ClassVar, Literal, TextIO
+from typing import Any, BinaryIO, ClassVar, Literal, TextIO
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 
 import click
 import psutil
@@ -31,6 +31,7 @@ from ..events import (
     CrawlCleanupEvent,
     CrawlEvent,
     CrawlPauseEvent,
+    CrawlPromptEvent,
     CrawlResumeAndRetryEvent,
     CrawlResumeAndSkipEvent,
     ProcessCompletedEvent,
@@ -494,8 +495,9 @@ class ProcessService(BaseService):
         ProcessEvent,
         ProcessKillEvent,
     ]
-    EMITS: ClassVar[list[type[BaseEvent]]] = [
+    EMITS: ClassVar[list[type[BaseEvent[Any]]]] = [
         CrawlAbortEvent,
+        CrawlPromptEvent,
         CrawlResumeAndRetryEvent,
         CrawlResumeAndSkipEvent,
         ProcessStartedEvent,
@@ -515,12 +517,10 @@ class ProcessService(BaseService):
         *,
         emit_jsonl: bool,
         interactive_tty: bool,
-        interrupted_hook_prompt: Callable[[str], Awaitable[Literal["abort", "retry", "skip"]]] | None = None,
         env_filter: Callable[[dict[str, str]], dict[str, str]] | None = None,
     ):
         self.emit_jsonl = emit_jsonl
         self.interactive_tty = interactive_tty
-        self.interrupted_hook_prompt = interrupted_hook_prompt
         self.env_filter = env_filter
         self._abort_signal = asyncio.Event()
         self._cleanup_abort = asyncio.Event()
@@ -742,11 +742,9 @@ class ProcessService(BaseService):
             hook_name = selected[0].hook_name if selected else "crawl (between hooks)"
             if self.abort_requested:
                 action = "abort"
-            elif self.interrupted_hook_prompt is not None:
-                action = await self.interrupted_hook_prompt(hook_name)
             else:
-                action = await self.read_interrupt_choice(hook_name, is_active=lambda: not self.abort_requested) or "abort"
-            assert action is not None
+                prompt = self.bus.emit(CrawlPromptEvent(hook_name=hook_name))
+                action = await prompt.event_result() or "abort"
             if choice_future is not None and not choice_future.done():
                 choice_future.set_result(action)
             if not self.abort_requested:
@@ -1363,7 +1361,9 @@ class ProcessService(BaseService):
                     stderr = "\n".join(filter(None, [stderr.rstrip(), f"Hook aborted: {self._abort.error}"]))
                 else:
                     returncode = 130
-                    stderr = "Hook interrupted by user" if self._abort and self._abort.user_initiated else "Hook execution cancelled"
+                    # At the prompt the user has interrupted the hook but
+                    # may still skip or retry without aborting the crawl.
+                    stderr = "Hook interrupted by user" if self._abort is None or self._abort.user_initiated else "Hook execution cancelled"
                 # Completion records the stopped attempt, but never reads stdin or
                 # chooses crawl control. Holding completion until the answer also
                 # keeps a background-only capture from entering cleanup mid-prompt.
@@ -1497,7 +1497,7 @@ class ProcessService(BaseService):
                     # barrier as the first attempt. Merely spawning its PID
                     # would let dependent hooks run before listeners/resources
                     # exist, recreating the original readiness race on retry.
-                    await wait_for_process_ready(restarted, float(event.timeout), retry_event)
+                    await wait_for_process_ready(restarted, float(event.timeout), retry_event, bus=self.bus)
         return proc
 
     async def _process_was_stopped_by_cleanup(self, event: ProcessEvent, pid: int) -> bool:
