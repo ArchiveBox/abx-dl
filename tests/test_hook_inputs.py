@@ -20,7 +20,7 @@ def test_parse_input_uses_declared_stdin_path_with_only_parser_selected(tmp_path
     installed = PluginCatalog.discover()
     assert installed.stdin_path is not None
     manifest = installed[installed.stdin_path.parts[0]].manifest
-    (stdin,) = [node for node in manifest["canonical_outputs"] if node["name"] == "stdin"]
+    (stdin,) = (node for node in manifest["canonical_outputs"] if node["name"] == "stdin")
     stdin["contentUrl"] = "urls.txt"
     plugin_dir = tmp_path / "plugins" / manifest["name"]
     plugin_dir.mkdir(parents=True)
