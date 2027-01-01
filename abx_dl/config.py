@@ -561,34 +561,55 @@ def get_required_binary_requests(
     """Hydrate one plugin's ``required_binaries`` into BinaryRequest payloads."""
     if not binaries:
         return []
-    # Resolving the browser identity can launch a separate command. A warm
-    # binary check should only pay for it if a declaration actually uses it.
-    hydrate_user_agent = any(
-        key == "USER_AGENT" or plugin.config.properties.get(key, {}).get("x-fallback") == "USER_AGENT"
-        for spec in binaries
-        for key in ENV_PLACEHOLDER_RE.findall(spec.model_dump_json())
-    )
-    plugin_config = _load_plugin_config_model(
-        plugin,
-        user_env=overrides,
-        derived_env=derived_overrides,
-        hydrate_user_agent=hydrate_user_agent,
-    )
-    env = PluginEnv.from_config(
-        plugin_config,
-        run_output_dir=run_output_dir or Path.cwd(),
-    ).to_env()
-    # Names must retain the user's selection even when derived provider paths
-    # hydrate the install arguments. Without derived values these environments
-    # are identical: resolving the schema/settings twice adds work to every
-    # install and version diagnostic without changing a request.
-    request_env = env
-    if derived_overrides:
-        request_config = _load_plugin_config_model(plugin, user_env=overrides, hydrate_user_agent=hydrate_user_agent)
-        request_env = PluginEnv.from_config(
-            request_config,
+    keys = {key for spec in binaries for key in ENV_PLACEHOLDER_RE.findall(spec.model_dump_json())}
+
+    # An embedder can supply all the resolved strings a declaration uses.
+    # Keep raw input, interpolation, aliases and derived settings on the
+    # schema resolver. The library root also controls launcher selection.
+    def resolved_string(key: str) -> bool:
+        prop = plugin.config.properties.get(key, {})
+        value = overrides.get(key) if isinstance(overrides, Mapping) else None
+        return (
+            prop.get("type") == "string"
+            and key not in GlobalConfig.model_fields
+            and isinstance(value, str)
+            and "{" not in value
+            and os.environ.get(key, value) == value
+            and not any(alias in os.environ for alias in prop.get("x-aliases", ()))
+        )
+
+    if (
+        isinstance(overrides, Mapping)
+        and not derived_overrides
+        and overrides.get("ABXPKG_LIB_DIR")
+        and all(resolved_string(key) for key in keys - {"ABXPKG_LIB_DIR"})
+    ):
+        env = request_env = {key: str(overrides[key]) for key in keys | {"ABXPKG_LIB_DIR"}}
+    else:
+        hydrate_user_agent = any(
+            key == "USER_AGENT" or plugin.config.properties.get(key, {}).get("x-fallback") == "USER_AGENT" for key in keys
+        )
+        plugin_config = _load_plugin_config_model(
+            plugin,
+            user_env=overrides,
+            derived_env=derived_overrides,
+            hydrate_user_agent=hydrate_user_agent,
+        )
+        env = PluginEnv.from_config(
+            plugin_config,
             run_output_dir=run_output_dir or Path.cwd(),
         ).to_env()
+        # Names must retain the user's selection even when derived provider paths
+        # hydrate the install arguments. Without derived values these environments
+        # are identical: resolving the schema/settings twice adds work to every
+        # install and version diagnostic without changing a request.
+        request_env = env
+        if derived_overrides:
+            request_config = _load_plugin_config_model(plugin, user_env=overrides, hydrate_user_agent=hydrate_user_agent)
+            request_env = PluginEnv.from_config(
+                request_config,
+                run_output_dir=run_output_dir or Path.cwd(),
+            ).to_env()
     requests: list[dict[str, Any]] = []
     for spec in binaries:
         record = spec.model_dump(mode="json", exclude_none=True)

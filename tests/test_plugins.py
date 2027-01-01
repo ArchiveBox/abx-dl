@@ -490,3 +490,32 @@ def test_required_binary_requests_skip_unrelated_user_agent_resolution() -> None
     finally:
         sys.setprofile(previous)
     assert not calls
+
+
+def test_required_binary_requests_use_resolved_settings() -> None:
+    from abx_plugins.plugins.base import utils
+
+    # An embedder already resolves aliases, dependencies and defaults for the
+    # entire catalog. Rebuilding every plugin's model can also run unrelated
+    # discovery while checking a single executable.
+    plugins = PluginCatalog.discover(runtime="archivebox")
+    settings = get_initial_env()
+    sections = PluginConfigResolver(plugins).resolve(global_config=settings, environ=os.environ)
+    resolved = {**settings, **{k: v for section in sections.values() for k, v in section.items()}}
+    expected = {
+        name: get_required_binary_requests(plugin, plugin.config.required_binaries, overrides=settings) for name, plugin in plugins.items()
+    }
+    calls = []
+
+    def observe(frame, event, arg):
+        if event == "call" and frame.f_code is utils.load_config.__code__:
+            calls.append(frame.f_code.co_name)
+
+    previous = sys.getprofile()
+    sys.setprofile(observe)
+    try:
+        for name, plugin in plugins.items():
+            assert get_required_binary_requests(plugin, plugin.config.required_binaries, overrides=resolved) == expected[name]
+    finally:
+        sys.setprofile(previous)
+    assert not calls
