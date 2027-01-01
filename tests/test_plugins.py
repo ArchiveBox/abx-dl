@@ -464,3 +464,29 @@ def test_after_reorders_selected_hooks_and_rejects_cycles() -> None:
             assert catalog.hooks("Snapshot", names=[plugin.name]) == [first]
     with pytest.raises(CycleError):
         catalog.hooks("Snapshot", names=names)
+
+
+def test_required_binary_requests_skip_unrelated_user_agent_resolution() -> None:
+    # A version check should not read the browser identity for every binary.
+    # Observe the real lookup so a missing identity cannot hide the work.
+    from abx_plugins.plugins.base import utils
+
+    plugins = PluginCatalog.discover(runtime="archivebox")
+    overrides = get_initial_env()
+    calls = []
+
+    def observe(frame, event, arg):
+        if event == "call" and frame.f_code is utils._hydrate_user_agent.__code__:
+            calls.append(frame.f_code.co_name)
+
+    previous = sys.getprofile()
+    sys.setprofile(observe)
+    try:
+        for plugin in plugins.values():
+            binaries = plugin.config.required_binaries
+            if binaries:
+                requests = get_required_binary_requests(plugin, binaries, overrides=overrides)
+                assert len(requests) == len(binaries)
+    finally:
+        sys.setprofile(previous)
+    assert not calls

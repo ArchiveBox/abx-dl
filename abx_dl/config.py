@@ -222,6 +222,7 @@ def _load_plugin_config_model(
     *,
     user_env: GlobalConfig | Mapping[str, Any] | None = None,
     derived_env: GlobalConfig | Mapping[str, Any] | None = None,
+    hydrate_user_agent: bool = True,
 ) -> Any:
     """Resolve one plugin's typed config model from the final effective env.
 
@@ -305,6 +306,7 @@ def _load_plugin_config_model(
         user_config=explicit_user_config,
         environ=environ,
         hydrate_binaries=False,
+        hydrate_user_agent=hydrate_user_agent,
     )
     return resolved_config
 
@@ -559,10 +561,18 @@ def get_required_binary_requests(
     """Hydrate one plugin's ``required_binaries`` into BinaryRequest payloads."""
     if not binaries:
         return []
+    # Resolving the browser identity can launch a separate command. A warm
+    # binary check should only pay for it if a declaration actually uses it.
+    hydrate_user_agent = any(
+        key == "USER_AGENT" or plugin.config.properties.get(key, {}).get("x-fallback") == "USER_AGENT"
+        for spec in binaries
+        for key in ENV_PLACEHOLDER_RE.findall(spec.model_dump_json())
+    )
     plugin_config = _load_plugin_config_model(
         plugin,
         user_env=overrides,
         derived_env=derived_overrides,
+        hydrate_user_agent=hydrate_user_agent,
     )
     env = PluginEnv.from_config(
         plugin_config,
@@ -574,7 +584,7 @@ def get_required_binary_requests(
     # install and version diagnostic without changing a request.
     request_env = env
     if derived_overrides:
-        request_config = _load_plugin_config_model(plugin, user_env=overrides)
+        request_config = _load_plugin_config_model(plugin, user_env=overrides, hydrate_user_agent=hydrate_user_agent)
         request_env = PluginEnv.from_config(
             request_config,
             run_output_dir=run_output_dir or Path.cwd(),
