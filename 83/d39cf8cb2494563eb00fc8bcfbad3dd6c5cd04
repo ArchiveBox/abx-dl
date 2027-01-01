@@ -1,0 +1,29 @@
+abx_dl/cli.py
+  s_f7f091a1158b0b::t_235b5a4bfa1a81 51,848-855,861-867,870,935,1657-1658,1676
+abx_dl/events.py
+  s_f7f091a1158b0b::t_73888f6b8ae3f1 154-163
+abx_dl/services/base.py
+  s_f7f091a1158b0b::t_8b02b58cc8b7fa 20,160-161,175-179,246-270
+abx_dl/services/crawl_service.py
+  s_f7f091a1158b0b::t_9f1c6b31647ab5 32,190,314-319
+abx_dl/services/process_service.py
+  s_f7f091a1158b0b::t_eccaebaa702a93 19,21,34,498,500,746-747,1364-1366,1500
+abx_dl/services/snapshot_service.py
+  s_f7f091a1158b0b::t_9aaa6bdbaea287 52,695,1198,1203-1205,1207-1215,1217-1221
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "83d39cf8cb2494563eb00fc8bcfbad3dd6c5cd04",
+  "prompts": {},
+  "sessions": {
+    "s_f7f091a1158b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cfe8-e04a-7a70-9c00-d88fe4c07914",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
