@@ -476,19 +476,7 @@ class SnapshotService(BaseService):
                 # An existing interrupt choice may have started a replacement
                 # in the same attempt. Observe its real start before continuing.
 
-        producer_wait = asyncio.create_task(wait_for_producers())
-        abort_wait = asyncio.create_task(self._abort_signal.wait())
-        force_stop_wait = asyncio.create_task(event._force_stop_signal.wait())
-        waiters = (producer_wait, abort_wait, force_stop_wait)
-        try:
-            done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
-            if producer_wait in done:
-                producer_wait.result()
-        finally:
-            for waiter in waiters:
-                if not waiter.done():
-                    waiter.cancel()
-            await asyncio.gather(*waiters, return_exceptions=True)
+        await event.wait_for(wait_for_producers(), self._abort_signal)
 
     async def _prepare_input_url_outputs(
         self,
@@ -545,7 +533,7 @@ class SnapshotService(BaseService):
                 # A required resource can disappear while a dependent daemon is
                 # starting. Release its readiness wait so cleanup can stop it,
                 # while still allowing consumers of settled files to run.
-                return event._force_stop_signal.is_set() or (not settled and self._capture_stopped()) or await self.should_abort()
+                return event.force_stop_requested or (not settled and self._capture_stopped()) or await self.should_abort()
 
             if await should_stop():
                 return
@@ -668,18 +656,7 @@ class SnapshotService(BaseService):
             if hook.is_background:
                 event._background_cleaned = False
                 background_process = event.emit(process_event)
-                started = asyncio.create_task(wait_for_process_start(self.bus, background_process, started_wait_timeout))
-                force_stopped = asyncio.create_task(event._force_stop_signal.wait())
-                try:
-                    # A stopped command can finish without starting an OS process.
-                    # Keep the waiter tied to the attempt, not the hook timeout.
-                    done, _ = await asyncio.wait((started, force_stopped), return_when=asyncio.FIRST_COMPLETED)
-                    started_process = started.result() if started in done else None
-                finally:
-                    for waiter in (started, force_stopped):
-                        if not waiter.done():
-                            waiter.cancel()
-                    await asyncio.gather(started, force_stopped, return_exceptions=True)
+                started_process = await event.wait_for(wait_for_process_start(self.bus, background_process, started_wait_timeout))
                 if await should_stop():
                     return
                 if started_process is None:

@@ -46,8 +46,9 @@ abxbus behavior:
 """
 
 import asyncio
+from collections.abc import Awaitable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from abxbus import BaseEvent, EventConcurrencyMode, EventHandlerConcurrencyMode
 from pydantic import ConfigDict, Field, PrivateAttr
@@ -55,6 +56,8 @@ from pydantic import ConfigDict, Field, PrivateAttr
 from .models import Process, Snapshot
 from .output_files import OutputFile
 
+
+T = TypeVar("T")
 
 PROCESS_EXIT_SKIPPED = 10
 
@@ -217,6 +220,25 @@ class SnapshotEvent(BaseEvent):
     # A flush belongs to this attempt. A later background launch invalidates it.
     _background_cleaned: bool = PrivateAttr(default=False)
     _cleanup_errors: list[Exception] = PrivateAttr(default_factory=list)
+
+    @property
+    def force_stop_requested(self) -> bool:
+        return self._force_stop_signal.is_set()
+
+    async def wait_for(self, pending: Awaitable[T], *stop: asyncio.Event) -> T | None:
+        # Parked URLs and hooks waiting for startup have no process to kill.
+        # Join the pending work even when the stop wins so normal cleanup sees
+        # every slot acquired concurrently with cancellation.
+        task = asyncio.ensure_future(pending)
+        waiters = [task, asyncio.create_task(self._force_stop_signal.wait()), *(asyncio.create_task(signal.wait()) for signal in stop)]
+        try:
+            await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            return task.result() if task.done() else None
+        finally:
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.cancel()
+            await asyncio.gather(*waiters, return_exceptions=True)
 
 
 class SnapshotDiscoveredEvent(BaseEvent):
