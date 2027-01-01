@@ -166,7 +166,7 @@ exit status.
 
 `parse_input(source_text, catalog, output_dir)` is the framework-free import
 path for pasted text and bookmark/feed exports. It writes
-`staticfile/stdin.txt`, runs only plugins declaring
+the `stdin` file declared in `canonical_outputs`, runs only plugins declaring
 `x-accepts-internal-input`, and returns metadata-preserving `Snapshot` facts at
 depth zero. It does not create a crawl, database row, or synthetic URL.
 

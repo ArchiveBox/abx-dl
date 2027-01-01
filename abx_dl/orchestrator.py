@@ -325,7 +325,7 @@ async def parse_input(
 ) -> list[Snapshot]:
     """Parse imported text through opted-in snapshot hooks and return URL facts.
 
-    The source is durably written to ``staticfile/stdin.txt``. Parser hooks run
+    The source is saved at the declared ``stdin`` output path. Parser hooks run
     against that real file URL using an in-memory Snapshot context; no database,
     pseudo URL, crawl lifecycle, or persistent ingestion state is involved.
     Returned facts retain hook metadata and are normalized to depth zero so a
@@ -333,7 +333,14 @@ async def parse_input(
     """
 
     output_dir = output_dir.expanduser().resolve()
-    input_path = output_dir / "staticfile" / "stdin.txt"
+    # Callers can also construct a parser-only catalog without discovery.
+    # Resolve the installed declaration in that case, keeping hooks selected.
+    stdin_path = catalog.stdin_path or PluginCatalog.discover(runtime=runtime).stdin_path
+    if stdin_path is None:
+        raise ValueError("No plugin declares a stdin output")
+    if stdin_path.is_absolute() or ".." in stdin_path.parts:
+        raise ValueError(f"Invalid relative stdin output path: {stdin_path}")
+    input_path = output_dir / stdin_path
     input_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_input_path = input_path.with_name(f".{input_path.name}.{os.getpid()}.tmp")
     temporary_input_path.write_text(source_text, encoding="utf-8")

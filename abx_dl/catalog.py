@@ -15,7 +15,7 @@ import mimetypes
 import os
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +142,7 @@ class PluginCatalog(Mapping[str, Plugin]):
     """One immutable view of discovered plugins and their manifests."""
 
     plugins: dict[str, Plugin]
+    stdin_path: Path | None = None
 
     @classmethod
     def discover(
@@ -161,7 +162,16 @@ class PluginCatalog(Mapping[str, Plugin]):
                         plugin = _load_plugin(entry, runtime=runtime)
                         if plugin is not None:
                             plugins[plugin.name] = plugin
-        return cls(plugins)
+        # Resolve the saved source before parser selection. Selecting a single
+        # parser must retain the path without running the provider's hooks.
+        sources = (
+            (node["position"], Path(plugin.name) / node["contentUrl"])
+            for plugin in plugins.values()
+            for node in plugin.manifest.get("canonical_outputs", ())
+            if node.get("name") == "stdin" and node.get("contentUrl")
+        )
+        source = min(sources, default=None)
+        return cls(plugins, stdin_path=source[1] if source else None)
 
     def __getitem__(self, name: str) -> Plugin:
         return self.plugins[name]
@@ -205,7 +215,7 @@ class PluginCatalog(Mapping[str, Plugin]):
             else [name for name in names if name.lower() not in disabled]
         )
         if not requested:
-            return type(self)({})
+            return replace(self, plugins={})
 
         plugins_by_lower = {name.lower(): plugin for name, plugin in self.plugins.items()}
         names_by_lower = {name.lower(): name for name in self.plugins}
@@ -278,7 +288,7 @@ class PluginCatalog(Mapping[str, Plugin]):
         for name in self.plugins:
             if name.lower() in resolved:
                 add_with_dependencies(name)
-        return type(self)(ordered)
+        return replace(self, plugins=ordered)
 
     def matching_output(self, output_prefixes: Iterable[str]) -> list[str]:
         """Return plugin names matching MIME types, categories, or extensions."""
