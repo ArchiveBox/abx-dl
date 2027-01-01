@@ -1,0 +1,21 @@
+abx_dl/events.py
+  s_f7f091a1158b0b::t_38fa4bcccd7487 49,51,60-61,224-242
+abx_dl/services/snapshot_service.py
+  s_f7f091a1158b0b::t_103b3dcf6c9a20 479,536,659
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bf071b682aaab9eb439bb228bd045c7a4c729a7d",
+  "prompts": {},
+  "sessions": {
+    "s_f7f091a1158b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cfe8-e04a-7a70-9c00-d88fe4c07914",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
