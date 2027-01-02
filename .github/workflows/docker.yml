@@ -339,6 +339,13 @@ jobs:
         env:
           # This crawl validates pdf/output.pdf even though PDF is opt-in.
           PDF_ENABLED: "True"
+          BROWSERHARNESS_ENABLED: "True"
+          CHROME_MHTML_ENABLED: "True"
+          PLAYWRIGHT_ENABLED: "True"
+          SINGLEFILE_ENABLED: "True"
+          STAGEHAND_ENABLED: "True"
+          TWOCAPTCHA_ENABLED: "True"
+          WGET_ENABLED: "True"
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.ANTHROPIC_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           TWOCAPTCHA_API_KEY: ${{ secrets.TWOCAPTCHA_API_KEY }}
@@ -422,17 +429,8 @@ jobs:
               --volume "$proxy_files/nssdb:/home/archivebox/.pki/nssdb"
           fi
 
-          # Use the same opt-ins for the container and the host's hook checks.
-          capture_env="$RUNNER_TEMP/browser-preparation.env"
-          cp .github/fixtures/browser-preparation.env "$capture_env"
-          if [[ -f "$RUNNER_TEMP/abx-plugins/abx_plugins/ci.env" ]]; then
-            while IFS= read -r setting; do
-              export "${setting?}"
-              printf '%s\n' "$setting" >> "$capture_env"
-            done < "$RUNNER_TEMP/abx-plugins/abx_plugins/ci.env"
-          fi
           "$SCRIPT_BINARY" -q -e -c \
-            "\"${DOCKER_BINARY}\" run --rm -it --platform '${{ matrix.platform }}' ${proxy_options}--env ARCHIVEDOTORG_SAVE_URL='http://$wayback_host:${WAYBACK_PORT}/save/' --env ANTHROPIC_API_KEY --env CLAUDE_CODE_OAUTH_TOKEN --env TWOCAPTCHA_API_KEY --env PDF_ENABLED --env AUTOTAG_ENABLED --env AUTOSUMMARY_ENABLED --env CLAUDECHROME_ENABLED --env AUTOTAG_MODEL --env AUTOSUMMARY_MODEL --env-file '$capture_env' --volume '$OUT_DIR:/out' --volume '$PERSONAS_DIR:/data/personas' '${{ matrix.local_tag }}' https://example.com" \
+            "\"${DOCKER_BINARY}\" run --rm -it --platform '${{ matrix.platform }}' ${proxy_options}--env ARCHIVEDOTORG_SAVE_URL='http://$wayback_host:${WAYBACK_PORT}/save/' --env ANTHROPIC_API_KEY --env CLAUDE_CODE_OAUTH_TOKEN --env TWOCAPTCHA_API_KEY --env PDF_ENABLED --env AUTOTAG_ENABLED --env AUTOSUMMARY_ENABLED --env CLAUDECHROME_ENABLED --env AUTOTAG_MODEL --env AUTOSUMMARY_MODEL --env BROWSERHARNESS_ENABLED --env CHROME_MHTML_ENABLED --env PLAYWRIGHT_ENABLED --env SINGLEFILE_ENABLED --env STAGEHAND_ENABLED --env TWOCAPTCHA_ENABLED --env WGET_ENABLED --env-file '${{ github.workspace }}/.github/fixtures/browser-preparation.env' --volume '$OUT_DIR:/out' --volume '$PERSONAS_DIR:/data/personas' '${{ matrix.local_tag }}' https://example.com" \
             /dev/null 2>&1 | "$TEE_BINARY" "$OUT_DIR/crawl.log"
 
           "$SCRIPT_BINARY" -q -e -c \

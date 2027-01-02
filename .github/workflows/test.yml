@@ -244,6 +244,14 @@ jobs:
         run: $UV_BINARY run --no-cache --no-sync --no-sources abx-dl install chrome browserharness playwright puppeteer stagehand dom
 
       - name: Run repo test suite
+        env:
+          BROWSERHARNESS_ENABLED: "True"
+          CHROME_MHTML_ENABLED: "True"
+          PLAYWRIGHT_ENABLED: "True"
+          SINGLEFILE_ENABLED: "True"
+          STAGEHAND_ENABLED: "True"
+          TWOCAPTCHA_ENABLED: "True"
+          WGET_ENABLED: "True"
         run: $UV_BINARY run --no-cache --no-sync --no-sources pytest -q -n "${PYTEST_WORKERS:-2}" --durations=20 ${{ matrix.files_arg }}
 
   test-all:
