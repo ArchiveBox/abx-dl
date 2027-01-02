@@ -24,12 +24,12 @@ def compress_layer(path: Path, diff_id: str) -> Path:
     with zstd.open(path) as source:
         size = sum(len(chunk) for chunk in iter(lambda: source.read(1024 * 1024), b""))
     parameter = zstd.CompressionParameter
-    # Level 19 spent over eight minutes on the amd64 tool layer alone.
-    # Level 12 keeps long-distance matches across the browser and native
-    # tools while avoiding the expensive optimal parser on multi-GiB input.
+    # With the native tools installed, level 12 pushed the amd64 image to
+    # 965 MiB. Level 17 leaves room below the 950 MiB limit without spending
+    # the eight minutes level 19 took on the tool layer alone.
     encoder = zstd.ZstdCompressor(
         options={
-            parameter.compression_level: 12,
+            parameter.compression_level: 17,
             parameter.window_log: 25,
             parameter.enable_long_distance_matching: 1,
             parameter.nb_workers: 4,
