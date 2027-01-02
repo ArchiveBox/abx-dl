@@ -1551,7 +1551,10 @@ def test_readme_plugins_command_lists_real_wget_hooks(tmp_path: Path) -> None:
     resolved_wget = Path(_cli_env(tmp_path)["ABXPKG_LIB_DIR"]) / "env" / "bin" / "wget"
     assert result.returncode == 0
     assert "wget" in result.stdout
-    assert "Archive pages and their requisites with wget" in result.stdout
+    # The plugin owns its wording. Check that the CLI prints its full
+    # description even when Rich wraps it across terminal lines.
+    description = PluginCatalog.discover()["wget"].config.description
+    assert description.strip() and description in " ".join(result.stdout.split())
     assert "text/html" in result.stdout
     assert resolved_wget.is_symlink()
     version_result = subprocess.run(
@@ -1571,7 +1574,8 @@ def test_plugins_single_plugin_shows_metadata_from_config(tmp_path: Path) -> Non
     normalized = " ".join(result.stdout.split())
     assert result.returncode == 0
     assert "headers" in normalized.lower()
-    assert "Capture HTTP headers for the main document response" in normalized
+    description = PluginCatalog.discover()["headers"].config.description
+    assert description.strip() and description in normalized
     assert "chrome" in normalized
     assert "application/json" in normalized
 
