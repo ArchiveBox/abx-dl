@@ -1,3 +1,4 @@
+<!-- This guide includes verbatim copies of shared rules from https://github.com/ArchiveBox/monorepo/blob/main/AGENTS.md -->
 # abx-dl Agent Guide
 
 `abx-dl` is the standalone CLI that runs ArchiveBox plugin hooks without a full ArchiveBox collection. Keep this repo on `main`.
