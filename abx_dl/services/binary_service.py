@@ -164,7 +164,22 @@ class PluginBinariesService(BaseService):
             # Use the same resolved switch as the hook. The raw user record
             # omits environment settings and may use an older key spelling.
             if plugin.enabled_key in plugin.config.properties and not runtime[plugin.enabled_key]:
-                continue
+                # Check the whole selection because a consumer with no
+                # binaries of its own is absent from install_plugins.
+                for consumer in self.catalog.binary_consumers(plugin):
+                    if consumer.enabled_key not in consumer.config.properties:
+                        break
+                    consumer_env = await get_plugin_env(
+                        self.bus,
+                        plugin=consumer,
+                        run_output_dir=self.output_dir,
+                        include_derived=False,
+                        config=current_config,
+                    )
+                    if consumer_env[consumer.enabled_key]:
+                        break
+                else:
+                    continue
             plugin_base_env = runtime.to_env()
             plugin_output_dir = self.output_dir / plugin.name
             for record in get_required_binary_requests(

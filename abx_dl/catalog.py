@@ -292,6 +292,17 @@ class PluginCatalog(Mapping[str, Plugin]):
                 add_with_dependencies(name)
         return replace(self, plugins=ordered)
 
+    def binary_consumers(self, plugin: Plugin) -> Iterator[Plugin]:
+        """Yield selected dependents that can use a server's binaries while its route is off."""
+        if plugin.config.properties.get(plugin.enabled_key, {}).get("x-scope") != "server":
+            return
+        # Selection already orders dependencies and rejects cycles. Follow
+        # server-only edges until an enabled consumer requires the binaries.
+        for consumer in self.values():
+            if plugin.name in consumer.config.required_plugins:
+                yield consumer
+                yield from self.binary_consumers(consumer)
+
     def matching_output(self, output_prefixes: Iterable[str]) -> list[str]:
         """Return plugin names matching MIME types, categories, or extensions."""
         prefixes: list[str] = []
@@ -435,19 +446,13 @@ class PluginConfigResolver:
             user_config=user_config,
             environ=environ,
         )
-        enabled: list[str] = []
-        disabled: list[str] = []
-        for name, plugin in self.catalog.items():
-            enabled_key = plugin.enabled_key
-            # Command-only plugins must be opted into, not made implicit roots
-            # merely because their manifest has no ENABLED property.
-            if enabled_key not in resolved_config.get(name, {}) and not plugin.config.x_auto_run:
-                continue
-            value = resolved_config.get(name, {}).get(enabled_key, True)
-            if isinstance(value, str):
-                value = value.strip().lower() not in {"", "0", "false", "no", "off"}
-            (enabled if value else disabled).append(name)
-        return list(self.catalog.select(enabled, disabled_names=disabled))
+        return self.enabled_plugin_names_from_flat(
+            {
+                plugin.enabled_key: resolved_config[name][plugin.enabled_key]
+                for name, plugin in self.catalog.items()
+                if plugin.enabled_key in resolved_config.get(name, {})
+            },
+        )
 
     def enabled_plugin_names_from_flat(self, config: Mapping[str, Any]) -> list[str]:
         """Select plugins from an already-resolved flat application config."""
@@ -461,7 +466,12 @@ class PluginConfigResolver:
             value = config.get(plugin.enabled_key, True)
             if isinstance(value, str):
                 value = value.strip().lower() not in {"", "0", "false", "no", "off"}
-            (enabled if value else disabled).append(name)
+            # A server switch controls its own route. Leave its binaries
+            # available to selected captures that declare this dependency.
+            if value:
+                enabled.append(name)
+            elif plugin.config.properties.get(plugin.enabled_key, {}).get("x-scope") != "server":
+                disabled.append(name)
         return list(self.catalog.select(enabled, disabled_names=disabled))
 
     def runtime_settings(self, plugin_name: str, config: Mapping[str, Any], *, default_timeout: int = 300) -> dict[str, Any]:

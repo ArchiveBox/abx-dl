@@ -1,15 +1,16 @@
 import asyncio
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from abx_dl.config import get_initial_env, get_required_binary_requests
 from abx_dl.events import InstallEvent, MachineEvent
-from abx_dl.catalog import PluginCatalog
+from abx_dl.catalog import PluginCatalog, PluginConfigResolver
 from abx_dl.models import Plugin, PluginConfig, RequiredBinary, Snapshot
-from abx_dl.orchestrator import compute_install_phase_timeout, create_bus, run_install_event
+from abx_dl.orchestrator import compute_install_phase_timeout, create_bus, get_install_plugins, publish_config_events, run_install_event
 from abx_dl.services.binary_service import PluginBinariesService, PluginBinaryEnvService
 from abxpkg.binary_service import BinaryEvent, BinaryRequestEvent, BinaryService
 
@@ -393,6 +394,55 @@ def test_install_event_excludes_opencode_when_route_is_disabled(tmp_path: Path) 
     asyncio.run(run())
 
     assert not [event for event in request_events if event.extra_context.get("plugin_name") == "opencode" and event.name == "opencode"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_install_event_respects_capture_dependencies_with_disabled_server(tmp_path: Path, enabled: bool) -> None:
+    from abx_dl.cli import _count_install_requests
+
+    catalog = PluginCatalog.discover(runtime="archivebox")
+    # Exercise a real capture that relies entirely on another plugin's binaries.
+    capture, dependency = next(
+        (plugin, catalog[name])
+        for plugin in catalog.values()
+        if plugin.filter_hooks("Snapshot") and not plugin.config.required_binaries
+        for name in plugin.config.required_plugins
+        if catalog[name].config.properties.get(catalog[name].enabled_key, {}).get("x-scope") == "server"
+        and catalog[name].config.required_binaries
+    )
+    selected = catalog.select([capture.name])
+    config = {capture.enabled_key: enabled, dependency.enabled_key: False}
+    snapshot = Snapshot(url="")
+    bus = create_bus(total_timeout=60.0, name=f"install_dependency_{tmp_path.name}")
+    PluginBinariesService(
+        bus,
+        catalog=selected,
+        auto_install=True,
+        install_plugins=get_install_plugins(selected),
+        output_dir=tmp_path,
+        snapshot=snapshot,
+    )
+
+    async def run() -> None:
+        await publish_config_events(bus, config)
+        await run_install_event(bus, snapshot, tmp_path, 60.0)
+        requests = await bus.filter(BinaryRequestEvent, past=True, future=False)
+        binaries = [event for event in requests if event.extra_context["plugin_name"] == dependency.name]
+        assert len(binaries) == (len(dependency.config.required_binaries) if enabled else 0)
+        for event in binaries:
+            assert event.auto_install
+            assert event.base_env is not None
+            assert event.base_env[dependency.enabled_key] == "False"
+        await bus.wait_until_idle()
+
+    asyncio.run(run())
+    resolver = PluginConfigResolver(selected)
+    for names in (resolver.enabled_plugin_names_from_flat(config), resolver.enabled_plugin_names(user_config=config)):
+        assert (capture.name in names) is enabled
+        assert (dependency.name in names) is enabled
+    # The CLI progress total uses the caller's environment before a bus exists.
+    os.environ.update({key: str(value) for key, value in config.items()})
+    assert _count_install_requests(selected) == (len(dependency.config.required_binaries) if enabled else 0)
 
 
 def test_install_event_revalidates_derived_binary_requests_for_persistence(tmp_path: Path) -> None:

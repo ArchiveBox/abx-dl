@@ -498,10 +498,13 @@ def _count_install_requests(catalog: PluginCatalog) -> int:
     initial_user_env = get_initial_env()
     initial_derived_env: dict[str, object] = {}
     for plugin in get_install_plugins(catalog):
-        if not _plugin_enabled_for_install(
-            plugin,
-            initial_user_env=initial_user_env,
-            initial_derived_env=initial_derived_env,
+        if not any(
+            _plugin_enabled_for_install(
+                consumer,
+                initial_user_env=initial_user_env,
+                initial_derived_env=initial_derived_env,
+            )
+            for consumer in (plugin, *catalog.binary_consumers(plugin))
         ):
             continue
         for record in get_required_binary_requests(
