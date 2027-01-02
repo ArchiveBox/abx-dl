@@ -1555,7 +1555,8 @@ def dl(
         abx-dl dl --no-install 'https://example.com'
     """
     catalog: PluginCatalog = ctx.obj["catalog"]
-    selected = [p.strip() for p in plugin_list.split(",")] if plugin_list else None
+    requested = [p.strip().lower() for p in plugin_list.split(",")] if plugin_list else []
+    selected = requested or None
     if output_types:
         prefixes = [t.strip() for entry in output_types for t in entry.split(",") if t.strip()]
         output_matched = catalog.matching_output(prefixes)
@@ -1590,8 +1591,14 @@ def dl(
     selected_catalog = catalog.select(selected, disabled_names=disabled)
     user_config = {**get_explicit_user_env(catalog), **config_overrides, "ABX_RUNTIME": "abx-dl"}
     for plugin in catalog.values():
-        if plugin.name not in selected_catalog and plugin.enabled_key in plugin.config.properties:
+        if plugin.enabled_key not in plugin.config.properties:
+            continue
+        if plugin.name not in selected_catalog:
             user_config[plugin.enabled_key] = False
+        elif plugin.name in requested:
+            # Naming a plugin opts into its hook, even when the shipped
+            # default is off. Preserve saved switches and environment aliases.
+            user_config.setdefault(plugin.enabled_key, True)
     install_timeout = compute_install_phase_timeout(get_install_plugins(selected_catalog), user_config)
     crawl_setup_hooks = get_phase_hooks(selected_catalog, "CrawlSetup")
     snapshot_hooks = get_phase_hooks(selected_catalog, "Snapshot")

@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from abx_plugins import get_plugins_dir
+from abxpkg.config import load_dotenv_values
 from platformdirs import user_config_path
 
 # Keys that test hooks may mirror into runtime envs.
@@ -99,6 +101,9 @@ def isolated_config(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory):
     os.environ["_ABX_DL_TEST_ABXPKG_LIB_DIR"] = str(lib_dir)
     os.environ["PERSONAS_DIR"] = str(personas_dir)
     os.environ["TMP_DIR"] = str(tmp_dir)
+    # Capture and installation tests need real hooks even when a fresh
+    # install leaves them off. The fixture restores the caller's environment.
+    os.environ.update(load_dotenv_values(get_plugins_dir().parent / "ci.env"))
 
     import abx_dl.config as config_mod
     import abx_dl.dependencies as dependencies_mod

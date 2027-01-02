@@ -95,9 +95,11 @@ def test_standalone_plugin_switch_respects_environment_in_both_directions(tmp_pa
     # mistaken for an access restriction imposed on an ArchiveBox snapshot.
     saved = {"WGET_ENABLED": not enabled}
     (Path(os.environ["CONFIG_DIR"]) / "config.env").write_text(f"WGET_ENABLED={not enabled}\n")
+    # Exercise the alias alone. The canonical CI switch would take priority.
+    plugin = PluginCatalog.discover()["wget"]
+    os.environ.pop(plugin.enabled_key, None)
     os.environ["SAVE_WGET"] = str(enabled).lower()
     assert get_explicit_user_env()["WGET_ENABLED"] is enabled
-    plugin = PluginCatalog.discover()["wget"]
     config = RuntimeConfig(user=GlobalConfig(**saved), derived={})
     runtime = asyncio.run(get_plugin_env(None, plugin=plugin, run_output_dir=tmp_path, config=config))
     assert runtime["WGET_ENABLED"] is enabled
@@ -119,8 +121,9 @@ def test_archivebox_exclusion_survives_an_environment_alias(tmp_path: Path) -> N
 def test_install_respects_environment_alias_for_disabled_plugin(tmp_path: Path) -> None:
     # A disabled capture must not install its binary just because the saved
     # configuration used the canonical spelling and the shell used an alias.
-    os.environ["SAVE_WGET"] = "false"
     selected = PluginCatalog.discover().select(["wget"])
+    os.environ.pop(selected["wget"].enabled_key, None)
+    os.environ["SAVE_WGET"] = "false"
     bus = create_bus(total_timeout=60.0, name=f"test_config_disabled_install_{tmp_path.name}")
 
     async def run() -> None:
